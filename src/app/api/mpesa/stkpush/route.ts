@@ -9,7 +9,7 @@ export async function POST(request: Request) {
   try {
     const authHeader = request.headers.get('Authorization');
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      return NextResponse.json({ error: 'Unauthorized: Missing or invalid token' }, { status: 401 });
     }
 
     const token = authHeader.split('Bearer ')[1];
@@ -18,15 +18,23 @@ export async function POST(request: Request) {
       decodedToken = await verifyIdToken(token);
     } catch (authError) {
       console.error('Invalid token in stkpush:', authError);
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      return NextResponse.json({ error: 'Unauthorized: Invalid authentication session' }, { status: 401 });
     }
 
     const body = await request.json();
-    const { checkoutId, phoneNumber, amount } = body;
+    const { checkoutId, phoneNumber, amount, transactionDesc } = body;
 
     if (!checkoutId || !phoneNumber) {
       return NextResponse.json(
         { error: 'checkoutId and phoneNumber are required' },
+        { status: 400 }
+      );
+    }
+
+    const formattedPhone = formatMpesaPhoneNumber(String(phoneNumber));
+    if (!formattedPhone || formattedPhone.length !== 12 || !formattedPhone.startsWith('254')) {
+      return NextResponse.json(
+        { error: 'Invalid phone number format. Please provide a valid Kenyan mobile number (e.g. 07XXXXXXXX or 01XXXXXXXX).' },
         { status: 400 }
       );
     }
@@ -45,24 +53,28 @@ export async function POST(request: Request) {
     }
 
     if (checkout.user_id !== decodedToken.sub) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      return NextResponse.json({ error: 'Forbidden: You do not own this checkout' }, { status: 403 });
     }
 
     const finalAmount = amount ? Number(amount) : Number(checkout.total_amount || 1);
-    const formattedPhone = formatMpesaPhoneNumber(phoneNumber);
+    if (isNaN(finalAmount) || finalAmount <= 0) {
+      return NextResponse.json({ error: 'Invalid payment amount' }, { status: 400 });
+    }
 
     // 2. Trigger Daraja STK Push
+    const accountRef = checkoutId.replace(/[^a-zA-Z0-9]/g, '').substring(0, 12);
     const stkResponse = await initiateSTKPush({
       phoneNumber: formattedPhone,
       amount: finalAmount,
-      accountReference: checkoutId.substring(0, 12),
-      transactionDesc: 'Shop Order',
+      accountReference: accountRef || 'Order',
+      transactionDesc: transactionDesc || 'Shop Order',
     });
 
     const checkoutRequestId = stkResponse.CheckoutRequestID;
     const merchantRequestId = stkResponse.MerchantRequestID;
 
     // 3. Update checkout and associated orders with mpesa request identifiers
+    const timestamp = new Date().toISOString();
     await supabase
       .from('checkouts')
       .update({
@@ -70,7 +82,7 @@ export async function POST(request: Request) {
         mpesa_request_id: checkoutRequestId,
         payment_reference: checkoutRequestId,
         payment_status: 'pending',
-        updated_at: new Date().toISOString(),
+        updated_at: timestamp,
       })
       .eq('id', checkoutId);
 
@@ -81,7 +93,7 @@ export async function POST(request: Request) {
         mpesa_request_id: checkoutRequestId,
         payment_reference: checkoutRequestId,
         payment_status: 'pending',
-        updated_at: new Date().toISOString(),
+        updated_at: timestamp,
       })
       .eq('checkout_id', checkoutId);
 
@@ -89,6 +101,7 @@ export async function POST(request: Request) {
       success: true,
       checkoutRequestId,
       merchantRequestId,
+      responseCode: stkResponse.ResponseCode,
       customerMessage: stkResponse.CustomerMessage,
       checkoutId,
     });
@@ -100,3 +113,4 @@ export async function POST(request: Request) {
     );
   }
 }
+

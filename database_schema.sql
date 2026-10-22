@@ -593,3 +593,28 @@ CREATE INDEX IF NOT EXISTS idx_checkouts_mpesa_request ON checkouts(mpesa_reques
 CREATE INDEX IF NOT EXISTS idx_orders_mpesa_request ON orders(mpesa_request_id);
 CREATE INDEX IF NOT EXISTS idx_mpesa_logs_checkout_req ON mpesa_transaction_logs(checkout_request_id);
 
+-- C2B (Customer to Business) Transactions
+CREATE TABLE IF NOT EXISTS mpesa_c2b_transactions (
+    id VARCHAR(255) PRIMARY KEY,
+    transaction_type VARCHAR(50),
+    trans_id VARCHAR(100) UNIQUE NOT NULL,
+    trans_time VARCHAR(50),
+    trans_amount DECIMAL(10, 2) NOT NULL,
+    business_short_code VARCHAR(50),
+    bill_ref_number VARCHAR(100),
+    invoice_number VARCHAR(100),
+    org_account_balance VARCHAR(50),
+    third_party_trans_id VARCHAR(100),
+    msisdn VARCHAR(50),
+    first_name VARCHAR(100),
+    middle_name VARCHAR(100),
+    last_name VARCHAR(100),
+    raw_payload JSONB DEFAULT '{}'::jsonb,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_c2b_trans_id ON mpesa_c2b_transactions(trans_id);
+CREATE INDEX IF NOT EXISTS idx_c2b_bill_ref ON mpesa_c2b_transactions(bill_ref_number);
+CREATE INDEX IF NOT EXISTS idx_c2b_msisdn ON mpesa_c2b_transactions(msisdn);
+
+

@@ -48,7 +48,9 @@ export async function GET(request: Request) {
       try {
         const queryRes = await querySTKStatus(targetReqId);
 
-        if (queryRes.ResultCode === '0') {
+        const resCode = queryRes.ResultCode !== undefined && queryRes.ResultCode !== null ? String(queryRes.ResultCode) : null;
+
+        if (resCode === '0') {
           // Transaction confirmed successful
           const timestamp = new Date().toISOString();
           await supabase
@@ -72,23 +74,27 @@ export async function GET(request: Request) {
 
           if (updatedOrders && updatedOrders.length > 0) {
             for (const ord of updatedOrders) {
-              const orderItems = typeof ord.items === 'string' ? JSON.parse(ord.items) : (ord.items || []);
-              for (const item of orderItems) {
-                if (item.productId && item.quantity) {
-                  const { data: prod } = await supabase
-                    .from('products')
-                    .select('id, stock, track_inventory')
-                    .eq('id', item.productId.toString())
-                    .maybeSingle();
-
-                  if (prod && prod.track_inventory && prod.stock !== null && prod.stock !== undefined) {
-                    const newStock = Math.max(0, Number(prod.stock) - Number(item.quantity));
-                    await supabase
+              try {
+                const orderItems = typeof ord.items === 'string' ? JSON.parse(ord.items) : (ord.items || []);
+                for (const item of orderItems) {
+                  if (item.productId && item.quantity) {
+                    const { data: prod } = await supabase
                       .from('products')
-                      .update({ stock: newStock, updated_at: timestamp })
-                      .eq('id', prod.id);
+                      .select('id, stock, track_inventory')
+                      .eq('id', item.productId.toString())
+                      .maybeSingle();
+
+                    if (prod && prod.track_inventory && prod.stock !== null && prod.stock !== undefined) {
+                      const newStock = Math.max(0, Number(prod.stock) - Number(item.quantity));
+                      await supabase
+                        .from('products')
+                        .update({ stock: newStock, updated_at: timestamp })
+                        .eq('id', prod.id);
+                    }
                   }
                 }
+              } catch (stockErr) {
+                console.error('Failed to deduct stock in status query:', stockErr);
               }
             }
           }
@@ -98,7 +104,7 @@ export async function GET(request: Request) {
             checkoutId: checkout.id,
             resultDesc: queryRes.ResultDesc,
           });
-        } else if (queryRes.ResultCode && queryRes.ResultCode !== '0') {
+        } else if (resCode && resCode !== '0') {
           // Transaction explicitly failed or was cancelled
           const timestamp = new Date().toISOString();
           await supabase
