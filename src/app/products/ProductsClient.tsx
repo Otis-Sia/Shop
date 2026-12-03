@@ -3,14 +3,13 @@
 import { useEffect, useState, Suspense, useMemo, useRef } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
+import Image from 'next/image';
 import { getProducts } from '@/lib/api/products';
 import { useCategories } from '@/hooks/useCategories';
 import { addToCart } from '@/lib/api/cart';
 import { addToWishlist, removeFromWishlist, getWishlist } from '@/lib/api/wishlist';
 import { trackAddToCart, trackAddToWishlist } from '@/lib/api/analytics';
-import { auth } from '@/lib/firebase';
-import { onAuthStateChanged } from 'firebase/auth';
-import { getUserProfile } from '@/lib/api/auth';
+import { useAuth } from '@/components/providers/AuthProvider';
 import { canAddToCartRole } from '@/lib/access';
 import { Product } from '@/lib/data/products-data';
 import Icon from '@/components/Icon';
@@ -94,7 +93,7 @@ function ProductsPageContent({ initialProducts = [] }: { initialProducts?: Produ
   const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState(false);
   const [addingToCart, setAddingToCart] = useState<Record<number, boolean>>({});
   const [addedToCart, setAddedToCart] = useState<Record<number, boolean>>({});
-  const [userRole, setUserRole] = useState<'customer' | 'admin' | 'merchant' | 'guest'>('guest');
+  const { role: userRole, firebaseUser } = useAuth();
 
   const searchParams = useSearchParams();
 
@@ -260,36 +259,19 @@ function ProductsPageContent({ initialProducts = [] }: { initialProducts?: Produ
 
   useEffect(() => {
     const fetchW = async () => {
-      try {
-        const w = await getWishlist();
-        setWishlistedIds(new Set(w.map(p => p.id)));
-      } catch (err) {
-        console.error('Error fetching wishlist:', err);
-      }
-    };
-
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (user) {
+      if (firebaseUser) {
         try {
-          const profile = await getUserProfile(user.uid);
-          if (profile && profile.role) {
-            setUserRole(profile.role);
-          } else {
-            setUserRole('customer');
-          }
-          fetchW();
+          const w = await getWishlist();
+          setWishlistedIds(new Set(w.map(p => p.id)));
         } catch (err) {
-          console.error("Error fetching user profile:", err);
-          setUserRole('customer');
+          console.error('Error fetching wishlist:', err);
         }
       } else {
-        setUserRole('guest');
         setWishlistedIds(new Set());
       }
-    });
-
-    return () => unsubscribe();
-  }, []);
+    };
+    fetchW();
+  }, [firebaseUser]);
 
   const handleToggleWishlist = async (e: React.MouseEvent, productId: number) => {
     e.preventDefault();
@@ -758,11 +740,13 @@ function ProductsPageContent({ initialProducts = [] }: { initialProducts?: Produ
                     className="product-card bg-surface border border-surface-dim rounded overflow-hidden flex flex-col group relative"
                   >
                     <Link href={`/products/${product.id}`} className={`block relative bg-surface-container-low shrink-0 ${viewMode === 'list' ? 'sm:w-64 border-r border-surface-dim h-full' : 'h-48'}`}>
-                      <img 
+                      <Image 
                         src={product.image_url || 'https://via.placeholder.com/150'} 
                         alt={product.name} 
-                        className={`w-full h-full object-cover ${viewMode === 'list' ? 'absolute inset-0' : ''}`}
-                        loading={idx > 3 ? 'lazy' : 'eager'}
+                        fill
+                        sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
+                        className="object-cover"
+                        priority={idx < 4}
                       />
                       <div className="absolute top-2 left-2 flex flex-col gap-1">
                         {isVerified && (

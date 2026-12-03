@@ -1,18 +1,50 @@
 import * as jose from 'jose';
 
-// Fetch Google's public keys
-const getGooglePublicKeys = async () => {
-  const response = await fetch('https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com');
+// Cache for Google's public certificates
+let cachedPublicKeys: Record<string, string> | null = null;
+let keysExpiryTime = 0;
+const cachedCryptoKeys = new Map<string, CryptoKey>();
+
+// Fetch Google's public keys with in-memory TTL caching
+const getGooglePublicKeys = async (): Promise<Record<string, string>> => {
+  const now = Date.now();
+  if (cachedPublicKeys && now < keysExpiryTime) {
+    return cachedPublicKeys;
+  }
+
+  const response = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
   if (!response.ok) {
+    // If we have stale keys in memory and Google fails, fallback to stale keys
+    if (cachedPublicKeys) {
+      return cachedPublicKeys;
+    }
     throw new Error('Failed to fetch Google public keys');
   }
-  const keys = await response.json();
+
+  // Parse cache-control max-age
+  const cacheControl = response.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSeconds = maxAgeMatch ? parseInt(maxAgeMatch[1], 10) : 3600;
+
+  const keys = (await response.json()) as Record<string, string>;
+  cachedPublicKeys = keys;
+  keysExpiryTime = now + maxAgeSeconds * 1000;
+  cachedCryptoKeys.clear();
+
   return keys;
 };
 
-// Convert x509 cert to CryptoKey
-const importPublicKey = async (pem: string) => {
-  return await jose.importX509(pem, 'RS256');
+// Convert x509 cert to CryptoKey with caching
+const importPublicKey = async (kid: string, pem: string): Promise<CryptoKey> => {
+  const cached = cachedCryptoKeys.get(kid);
+  if (cached) {
+    return cached;
+  }
+  const key = await jose.importX509(pem, 'RS256');
+  cachedCryptoKeys.set(kid, key);
+  return key;
 };
 
 export const verifyIdToken = async (token: string) => {
@@ -37,7 +69,7 @@ export const verifyIdToken = async (token: string) => {
   }
 
   // Import public key
-  const publicKey = await importPublicKey(publicKeyPem);
+  const publicKey = await importPublicKey(kid, publicKeyPem);
 
   // Verify the token
   const { payload } = await jose.jwtVerify(token, publicKey, {

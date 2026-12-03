@@ -133,7 +133,7 @@ export function ProductMediaManager({ media = [], onChange, productName = "" }: 
         if (!response.ok) throw new Error('Failed to get upload URL');
         const { signedUrl, fileUrl } = await response.json();
         
-        // 2. Upload to Supabase/S3
+        // 2. Upload directly to Cloudflare R2 via presigned URL
         const uploadResponse = await fetch(signedUrl, {
           method: 'PUT',
           headers: { 'Content-Type': file.type },

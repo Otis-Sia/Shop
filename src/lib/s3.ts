@@ -1,45 +1,94 @@
-import { S3Client, PutObjectCommand, DeleteObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
+import {
+  S3Client,
+  PutObjectCommand,
+  DeleteObjectCommand,
+  ListObjectsV2Command,
+  type ListObjectsV2CommandOutput,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
-// Initialize the S3 client using environment variables
-const s3Client = new S3Client({
-  region: process.env.APP_AWS_REGION || 'us-east-1',
-  credentials: {
-    accessKeyId: process.env.APP_AWS_ACCESS_KEY_ID || '',
-    secretAccessKey: process.env.APP_AWS_SECRET_ACCESS_KEY || '',
-  },
-});
+function getR2Config() {
+  const accountId = process.env.R2_ACCOUNT_ID;
+  const endpoint =
+    process.env.R2_ENDPOINT ||
+    (accountId ? `https://${accountId}.r2.cloudflarestorage.com` : '');
+  const accessKeyId = process.env.R2_ACCESS_KEY_ID || '';
+  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY || '';
+  const bucketName = process.env.R2_BUCKET_NAME || '';
+  const publicUrl = (process.env.R2_PUBLIC_URL || 'https://media.shop.cepine.com').replace(/\/+$/, '');
 
-export async function generatePresignedUploadUrl(fileName: string, fileType: string) {
-  const bucketName = process.env.APP_AWS_S3_BUCKET_NAME;
-
+  if (!endpoint) {
+    throw new Error('R2_ENDPOINT or R2_ACCOUNT_ID environment variable is not defined.');
+  }
   if (!bucketName) {
-    throw new Error('APP_AWS_S3_BUCKET_NAME environment variable is not defined.');
+    throw new Error('R2_BUCKET_NAME environment variable is not defined.');
+  }
+  if (!accessKeyId || !secretAccessKey) {
+    throw new Error('R2_ACCESS_KEY_ID or R2_SECRET_ACCESS_KEY environment variable is not defined.');
   }
 
-  const command = new PutObjectCommand({
-    Bucket: bucketName,
-    Key: fileName,
-    ContentType: fileType,
-  });
-
-  const signedUrl = await getSignedUrl(s3Client, command, { expiresIn: 60 });
-
   return {
-    signedUrl,
-    fileUrl: `https://${bucketName}.s3.${process.env.APP_AWS_REGION || 'us-east-1'}.amazonaws.com/${fileName}`,
+    endpoint,
+    accessKeyId,
+    secretAccessKey,
+    bucketName,
+    publicUrl,
   };
 }
 
-export async function deleteFileFromS3(fileUrl: string) {
-  const bucketName = process.env.APP_AWS_S3_BUCKET_NAME;
-  if (!bucketName) throw new Error('APP_AWS_S3_BUCKET_NAME not defined.');
+function getStorageClient() {
+  const { endpoint, accessKeyId, secretAccessKey } = getR2Config();
+
+  return new S3Client({
+    region: 'auto',
+    endpoint,
+    credentials: {
+      accessKeyId,
+      secretAccessKey,
+    },
+    requestChecksumCalculation: 'WHEN_REQUIRED',
+    responseChecksumValidation: 'WHEN_REQUIRED',
+  });
+}
+
+export function getPublicFileUrl(key: string): string {
+  const { publicUrl } = getR2Config();
+  const normalizedKey = key.replace(/^\/+/, '');
+  return `${publicUrl}/${normalizedKey}`;
+}
+
+export async function generatePresignedUploadUrl(fileName: string, fileType: string) {
+  const { bucketName } = getR2Config();
+  const client = getStorageClient();
+  const normalizedKey = fileName.replace(/^\/+/, '');
+
+  const command = new PutObjectCommand({
+    Bucket: bucketName,
+    Key: normalizedKey,
+    ContentType: fileType,
+  });
+
+  const signedUrl = await getSignedUrl(client, command, { expiresIn: 60 });
+
+  return {
+    signedUrl,
+    fileUrl: getPublicFileUrl(normalizedKey),
+  };
+}
+
+export async function deleteFileFromStorage(fileUrl: string) {
+  const { bucketName, publicUrl } = getR2Config();
+  const client = getStorageClient();
 
   try {
     const urlObj = new URL(fileUrl);
-    // Keys usually start after the slash
-    const key = urlObj.pathname.substring(1); 
-    
+    const expectedHost = new URL(publicUrl).hostname.toLowerCase();
+
+    if (urlObj.hostname.toLowerCase() !== expectedHost) {
+      return;
+    }
+
+    const key = decodeURIComponent(urlObj.pathname.replace(/^\/+/, ''));
     if (!key) return;
 
     const delCmd = new DeleteObjectCommand({
@@ -47,31 +96,31 @@ export async function deleteFileFromS3(fileUrl: string) {
       Key: key,
     });
 
-    await s3Client.send(delCmd);
+    await client.send(delCmd);
   } catch (error) {
-    console.error(`Failed to delete S3 file ${fileUrl}:`, error);
+    console.error(`Failed to delete R2 file ${fileUrl}:`, error);
   }
 }
 
-export async function listAllS3Files(): Promise<string[]> {
-  const bucketName = process.env.APP_AWS_S3_BUCKET_NAME;
-  if (!bucketName) throw new Error('APP_AWS_S3_BUCKET_NAME not defined.');
+export async function listAllStorageFiles(): Promise<string[]> {
+  const { bucketName } = getR2Config();
+  const client = getStorageClient();
 
   const files: string[] = [];
   let isTruncated = true;
   let continuationToken: string | undefined = undefined;
 
   while (isTruncated) {
-    const listCmd: any = new ListObjectsV2Command({
+    const listCmd: ListObjectsV2Command = new ListObjectsV2Command({
       Bucket: bucketName,
       ContinuationToken: continuationToken,
     });
-    const response = await s3Client.send(listCmd) as any;
-    
+    const response: ListObjectsV2CommandOutput = await client.send(listCmd);
+
     if (response.Contents) {
-      response.Contents.forEach((item: any) => {
+      response.Contents.forEach((item) => {
         if (item.Key) {
-          files.push(`https://${bucketName}.s3.${process.env.APP_AWS_REGION || 'us-east-1'}.amazonaws.com/${item.Key}`);
+          files.push(getPublicFileUrl(item.Key));
         }
       });
     }
@@ -82,3 +131,7 @@ export async function listAllS3Files(): Promise<string[]> {
 
   return files;
 }
+
+// Backwards-compatible aliases
+export const deleteFileFromS3 = deleteFileFromStorage;
+export const listAllS3Files = listAllStorageFiles;

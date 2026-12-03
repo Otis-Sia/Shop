@@ -1,10 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useRouter, usePathname } from 'next/navigation';
-import { subscribeToAuthChanges, logout, getUserProfile } from '@/lib/api/auth';
+import { useAuth } from '@/components/providers/AuthProvider';
 import { getCart } from '@/lib/api/cart';
 import { getWishlistCount } from '@/lib/api/wishlist';
 import Icon from '@/components/Icon';
@@ -15,7 +15,7 @@ import { STORE_CONFIG } from '@/lib/config/store';
 export default function Header() {
   const router = useRouter();
   const pathname = usePathname();
-  const [user, setUser] = useState<{ first_name: string; email: string; uid: string; role?: string } | null>(null);
+  const { firebaseUser, profile, role, logout: authLogout } = useAuth();
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
   const [cartCount, setCartCount] = useState(0);
@@ -24,30 +24,18 @@ export default function Header() {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
+  const user = useMemo(() => {
+    if (!firebaseUser) return null;
+    return {
+      first_name: profile?.first_name || firebaseUser.displayName?.split(' ')[0] || firebaseUser.email?.split('@')[0] || 'User',
+      email: firebaseUser.email || '',
+      uid: firebaseUser.uid,
+      role: role || 'customer',
+    };
+  }, [firebaseUser, profile, role]);
+
   useEffect(() => {
     setMounted(true);
-    const unsubscribe = subscribeToAuthChanges(async (user) => {
-      if (user) {
-        let role = 'customer';
-        try {
-          const profile = await getUserProfile(user.uid);
-          if (profile?.role) {
-            role = profile.role;
-          }
-        } catch (e) {
-          console.error("Error fetching user role for header:", e);
-        }
-        setUser({ 
-          first_name: user.displayName?.split(' ')[0] || user.email?.split('@')[0] || 'User', 
-          email: user.email || '', 
-          uid: user.uid,
-          role 
-        });
-      } else {
-        setUser(null);
-      }
-    });
-    return () => unsubscribe();
   }, []);
 
   useEffect(() => {
@@ -80,10 +68,9 @@ export default function Header() {
     };
   }, [mounted, user]);
 
-  const handleLogout = () => {
-    logout();
-    setUser(null);
-    window.location.href = '/';
+  const handleLogout = async () => {
+    await authLogout();
+    router.push('/');
   };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
@@ -128,11 +115,11 @@ export default function Header() {
               className="w-full h-12 pl-4 pr-12 border-2 border-on-surface bg-surface text-on-surface font-semibold focus:outline-none focus:ring-2 focus:ring-primary-container"
               autoFocus
             />
-            <button type="submit" className="absolute right-3 text-secondary hover:text-on-surface">
+            <button type="submit" aria-label="Submit search" className="absolute right-3 text-secondary hover:text-on-surface">
               <Icon name="search" />
             </button>
           </form>
-          <button onClick={() => setIsSearchOpen(false)} className="ml-4 text-secondary hover:text-on-surface">
+          <button onClick={() => setIsSearchOpen(false)} aria-label="Close search bar" className="ml-4 text-secondary hover:text-on-surface">
             <Icon name="close" />
           </button>
         </div>
@@ -142,8 +129,11 @@ export default function Header() {
         
         {/* Mobile Hamburger */}
         <button 
+          type="button"
           className="lg:hidden text-on-surface hover:text-primary-container"
           onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+          aria-label={isMobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
+          aria-expanded={isMobileMenuOpen}
         >
           <Icon name={isMobileMenuOpen ? "close" : "menu"} className="text-3xl" />
         </button>
@@ -173,13 +163,23 @@ export default function Header() {
         <div className="flex items-center gap-4 sm:gap-6">
           <ThemeSelector />
 
-          <button onClick={() => setIsSearchOpen(!isSearchOpen)} className="hidden sm:block text-on-surface hover:text-primary-container transition-colors">
+          <button 
+            type="button"
+            onClick={() => setIsSearchOpen(!isSearchOpen)} 
+            aria-label="Toggle search bar" 
+            aria-expanded={isSearchOpen}
+            className="hidden sm:block text-on-surface hover:text-primary-container transition-colors"
+          >
             <Icon name="search" className="text-2xl" />
           </button>
 
           {(!user || (user.role !== 'admin' && user.role !== 'merchant')) && (
             <>
-              <Link href="/wishlist" className="relative scale-95 active:scale-90 transition-transform flex items-center" title="Wishlist">
+              <Link 
+                href="/wishlist" 
+                className="relative scale-95 active:scale-90 transition-transform flex items-center" 
+                aria-label={`Wishlist, ${wishlistCount} ${wishlistCount === 1 ? 'item' : 'items'}`}
+              >
                 <Icon name="favorite_border" className="text-2xl text-on-surface hover:text-primary-container" />
                 {wishlistCount > 0 && (
                   <span className="absolute -top-1.5 -right-2 bg-error text-white text-[10px] font-black w-4 h-4 rounded-full flex items-center justify-center border border-surface">
@@ -188,7 +188,11 @@ export default function Header() {
                 )}
               </Link>
 
-              <Link href="/cart" className="relative scale-95 active:scale-90 transition-transform flex items-center" title="Shopping Cart">
+              <Link 
+                href="/cart" 
+                className="relative scale-95 active:scale-90 transition-transform flex items-center" 
+                aria-label={`Shopping cart, ${cartCount} ${cartCount === 1 ? 'item' : 'items'}`}
+              >
                 <Icon name="shopping_cart" className="text-2xl text-on-surface hover:text-primary-container" />
                 {cartCount > 0 && (
                   <span className="absolute -top-1.5 -right-2 bg-error text-white text-[10px] font-black w-4 h-4 rounded-full flex items-center justify-center border border-surface">
@@ -205,7 +209,12 @@ export default function Header() {
                 Hi, {user.first_name}
               </span>
               <div className="relative group">
-                <button className="flex items-center gap-1 hover:text-primary-container text-sm font-bold">
+                <button 
+                  type="button" 
+                  aria-label="User account menu" 
+                  aria-haspopup="true"
+                  className="flex items-center gap-1 hover:text-primary-container text-sm font-bold"
+                >
                   Account <Icon name="expand_more" className="text-lg" />
                 </button>
                 <div className="absolute right-0 top-full pt-2 w-48 hidden group-hover:block z-50">

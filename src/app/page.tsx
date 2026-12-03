@@ -1,52 +1,10 @@
-'use client';
-
 import Link from 'next/link';
-import { useState, useEffect } from 'react';
 import Icon from '@/components/Icon';
 import { STORE_CONFIG } from '@/lib/config/store';
-import { getProducts } from '@/lib/api/products';
+import NewsletterForm from '@/components/shop/NewsletterForm';
 
 export default function HomePage() {
-  const [email, setEmail] = useState('');
-  const [subscribed, setSubscribed] = useState(false);
-  const [stats, setStats] = useState({ products: '500+', customers: '200+', reviews: '4.9★', countries: '30+' });
-
-  useEffect(() => {
-    async function fetchStats() {
-      try {
-        const prods = await getProducts();
-        const roundToNext100 = (num: number) => Math.ceil(num / 100) * 100;
-        
-        setStats(prev => ({
-          ...prev,
-          products: `${roundToNext100(prods.length || 0)}+`,
-        }));
-      } catch (err) {
-        // Ignore stats fetch failure silently
-      }
-    }
-    fetchStats();
-  }, []);
-
-  const handleSubscribe = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (email) {
-      try {
-        const res = await fetch('/api/subscribers', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email })
-        });
-        if (res.ok) {
-          setSubscribed(true);
-          setEmail('');
-          setTimeout(() => setSubscribed(false), 3000);
-        }
-      } catch (err) {
-        console.error("Failed to subscribe", err);
-      }
-    }
-  };
+  const stats = { products: '500+', customers: '200+', reviews: '4.9★', countries: '30+' };
 
   return (
     <div className="bg-background text-on-surface">
@@ -259,28 +217,7 @@ export default function HomePage() {
               Subscribe for exclusive deals, new arrivals, and insider access. No spam — just the good stuff.
             </p>
 
-            <form onSubmit={handleSubscribe} className="flex flex-col sm:flex-row gap-3 max-w-lg mx-auto">
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="YOUR EMAIL ADDRESS"
-                required
-                className="flex-1 px-5 py-4 border-2 border-on-surface bg-surface text-on-surface font-body-md font-semibold text-sm uppercase tracking-wider placeholder:text-secondary/60 focus:border-primary-container outline-none transition-colors"
-              />
-              <button
-                type="submit"
-                className="px-8 py-4 bg-primary-container text-on-primary-container border-2 border-on-surface font-headline-md font-bold uppercase tracking-wider text-sm transition-all active:scale-95 shadow-[4px_4px_0px_0px_var(--color-on-surface)] active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_var(--color-on-surface)] hover:bg-amber-500 whitespace-nowrap"
-              >
-                {subscribed ? 'Subscribed ✓' : 'Subscribe'}
-              </button>
-            </form>
-
-            {subscribed && (
-              <p className="mt-4 text-xs font-bold text-green-700 uppercase tracking-widest animate-pulse">
-                Welcome to the {STORE_CONFIG.name} community!
-              </p>
-            )}
+            <NewsletterForm />
           </div>
         </div>
       </section>

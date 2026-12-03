@@ -45,14 +45,20 @@ export const getCart = async (): Promise<Cart> => {
   
   if (!user) {
     const items = getLocalCart();
-    const populatedItems: CartItem[] = [];
-    for (const item of items) {
-      const product = await getProduct(item.product_id);
-      if (product) {
-        populatedItems.push({ ...item, Product: product });
-      }
-    }
-    return { CartItems: populatedItems };
+    if (items.length === 0) return { CartItems: [] };
+
+    const populated = await Promise.all(
+      items.map(async (item: CartItem): Promise<CartItem | null> => {
+        try {
+          const product = await getProduct(item.product_id);
+          return product ? { ...item, Product: product } : null;
+        } catch {
+          return null;
+        }
+      })
+    );
+    const validItems: CartItem[] = populated.filter((item): item is CartItem => item !== null);
+    return { CartItems: validItems };
   }
 
   try {

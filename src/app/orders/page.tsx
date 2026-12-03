@@ -3,8 +3,8 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { onAuthStateChanged, User } from 'firebase/auth';
-import { auth } from '@/lib/firebase';
+import Image from 'next/image';
+import { useAuth } from '@/components/providers/AuthProvider';
 import { getMyOrders } from '@/lib/api/order';
 import { Order, OrderStatus } from '@/types/schema';
 import Icon from '@/components/Icon';
@@ -49,35 +49,32 @@ function formatDate(date: any): string {
 
 export default function OrdersPage() {
   const router = useRouter();
+  const { firebaseUser, loading: authLoading } = useAuth();
   const [orders, setOrders] = useState<(Order & { id: string })[]>([]);
   const [loading, setLoading] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      if (!user) {
-        router.push('/login?redirect=/orders');
-        return;
+    if (authLoading) return;
+
+    if (!firebaseUser) {
+      router.push('/login?redirect=/orders');
+      return;
+    }
+
+    const fetchOrders = async () => {
+      try {
+        const fetched = await getMyOrders();
+        setOrders(fetched as (Order & { id: string })[]);
+      } catch (err) {
+        console.error('Error fetching orders:', err);
+      } finally {
+        setLoading(false);
       }
-      setCurrentUser(user);
+    };
 
-      const fetchOrders = async () => {
-        try {
-          const fetched = await getMyOrders();
-          setOrders(fetched as (Order & { id: string })[]);
-        } catch (err) {
-          console.error('Error fetching orders:', err);
-        } finally {
-          setLoading(false);
-        }
-      };
-
-      fetchOrders();
-    });
-
-    return () => unsubscribe();
-  }, [router]);
+    fetchOrders();
+  }, [firebaseUser, authLoading, router]);
 
   const toggleExpand = (id: string) => {
     setExpandedId((prev) => (prev === id ? null : id));
@@ -247,11 +244,13 @@ export default function OrdersPage() {
                                 className="flex justify-between items-center py-3 border-b border-surface-container last:border-0 gap-4"
                               >
                                 <div className="flex gap-3 items-center">
-                                  <div className="w-16 h-16 shrink-0 border border-surface-dim bg-surface-container-low overflow-hidden rounded">
-                                    <img 
+                                  <div className="relative w-16 h-16 shrink-0 border border-surface-dim bg-surface-container-low overflow-hidden rounded">
+                                    <Image 
                                       src={imgUrl} 
                                       alt={item.name} 
-                                      className="w-full h-full object-cover" 
+                                      fill
+                                      sizes="64px"
+                                      className="object-cover" 
                                     />
                                   </div>
                                   <div>

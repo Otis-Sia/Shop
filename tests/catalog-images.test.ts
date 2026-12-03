@@ -5,7 +5,7 @@ import { isValidCatalogImageUrl, sanitizeCatalogImageUrls } from '../src/lib/ima
 describe('Catalog Images Sanitization & Validation', () => {
   test('should accept valid https image URLs', () => {
     assert.strictEqual(
-      isValidCatalogImageUrl('https://juj4-shop-assets-2026.s3.eu-north-1.amazonaws.com/test-img.jpg'),
+      isValidCatalogImageUrl('https://media.shop.cepine.com/test-img.jpg'),
       true
     );
     assert.strictEqual(
@@ -57,9 +57,9 @@ describe('Catalog Images Sanitization & Validation', () => {
 
   test('sanitizeCatalogImageUrls should remove invalid URLs and duplicates while preserving valid ones', () => {
     const raw = [
-      'https://juj4-shop-assets-2026.s3.eu-north-1.amazonaws.com/image1.jpg',
+      'https://media.shop.cepine.com/image1.jpg',
       'https://lookaside.fbsbx.com/lookaside/crawler/media/?media_id=1891087127573443',
-      'https://juj4-shop-assets-2026.s3.eu-north-1.amazonaws.com/image1.jpg', // Duplicate
+      'https://media.shop.cepine.com/image1.jpg', // Duplicate
       null,
       'https://www.tiktok.com/api/img/?itemId=123',
       'https://i.ebayimg.com/images/g/image2.png'
@@ -67,7 +67,7 @@ describe('Catalog Images Sanitization & Validation', () => {
 
     const sanitized = sanitizeCatalogImageUrls(raw);
     assert.deepStrictEqual(sanitized, [
-      'https://juj4-shop-assets-2026.s3.eu-north-1.amazonaws.com/image1.jpg',
+      'https://media.shop.cepine.com/image1.jpg',
       'https://i.ebayimg.com/images/g/image2.png'
     ]);
   });

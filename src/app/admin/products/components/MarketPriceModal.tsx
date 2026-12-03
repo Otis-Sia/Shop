@@ -27,16 +27,7 @@ export function MarketPriceModal({
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  React.useEffect(() => {
-    if (isOpen) {
-      setQueryName(productName || "");
-      if (productName && !researchData) {
-        handleSearch(productName);
-      }
-    }
-  }, [isOpen, productName]);
-
-  const handleSearch = async (nameToSearch: string) => {
+  const handleSearch = React.useCallback(async (nameToSearch: string) => {
     const term = nameToSearch.trim();
     if (!term) return;
 
@@ -63,7 +54,16 @@ export function MarketPriceModal({
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [brand, costPrice]);
+
+  React.useEffect(() => {
+    if (isOpen) {
+      setQueryName(productName || "");
+      if (productName && !researchData) {
+        handleSearch(productName);
+      }
+    }
+  }, [isOpen, productName, researchData, handleSearch]);
 
   if (!isOpen) return null;
 

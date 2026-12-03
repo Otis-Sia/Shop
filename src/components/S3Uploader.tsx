@@ -10,7 +10,7 @@ interface S3UploaderProps {
   className?: string;
 }
 
-export default function S3Uploader({ onUploadSuccess, label = 'Upload to S3', className = '' }: S3UploaderProps) {
+export default function S3Uploader({ onUploadSuccess, label = 'Upload File', className = '' }: S3UploaderProps) {
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadedUrl, setUploadedUrl] = useState<string | null>(null);
@@ -49,12 +49,12 @@ export default function S3Uploader({ onUploadSuccess, label = 'Upload to S3', cl
       });
 
       if (!response.ok) {
-        throw new Error('Failed to get pre-signed URL. Check your S3 configuration.');
+        throw new Error('Failed to get pre-signed URL. Check your Cloudflare R2 storage configuration.');
       }
 
       const { signedUrl, fileUrl } = await response.json();
 
-      // 2. Upload the file directly to S3 using the pre-signed URL
+      // 2. Upload the file directly to Cloudflare R2 using the pre-signed URL
       const uploadResponse = await fetch(signedUrl, {
         method: 'PUT',
         headers: {
@@ -64,7 +64,7 @@ export default function S3Uploader({ onUploadSuccess, label = 'Upload to S3', cl
       });
 
       if (!uploadResponse.ok) {
-        throw new Error('Failed to upload file to S3.');
+        throw new Error('Failed to upload file to storage.');
       }
 
       // 3. Success! Set the uploaded URL

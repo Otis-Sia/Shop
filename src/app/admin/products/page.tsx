@@ -13,6 +13,10 @@ import { CURRENCY_CONFIG } from '@/lib/utils/currency';
 import SendToWhatsAppModal from '@/components/admin/SendToWhatsAppModal';
 import { ProductEditor } from "./components/ProductEditor";
 
+const MANAGED_STORAGE_DOMAIN = process.env.NEXT_PUBLIC_STORAGE_DOMAIN || 'media.shop.cepine.com';
+const isManagedStorageUrl = (url?: string | null): boolean =>
+  Boolean(url && url.includes(MANAGED_STORAGE_DOMAIN));
+
 export default function MerchantProducts() {
   const { showToast } = useToast();
   const [products, setProducts] = useState<Product[]>([]);
@@ -712,7 +716,7 @@ export default function MerchantProducts() {
       setSelectedProductIds([]);
       showToast(`Successfully deleted ${selectedProductIds.length} products`, 'success');
 
-      const urlsArray = Array.from(urlsToDel).filter(u => u && u.includes('amazonaws.com'));
+      const urlsArray = Array.from(urlsToDel).filter(u => isManagedStorageUrl(u));
       if (urlsArray.length > 0) {
         fetch('/api/upload', {
             method: 'DELETE',
@@ -721,7 +725,7 @@ export default function MerchantProducts() {
               'Authorization': `Bearer ${auth.currentUser ? await auth.currentUser.getIdToken() : ''}`
             },
           body: JSON.stringify({ fileUrls: urlsArray }),
-        }).catch(err => console.error('Failed to delete S3 images for bulk delete', err));
+        }).catch(err => console.error('Failed to delete R2 images for bulk delete', err));
       }
 
       // Delete from Meta Catalog
@@ -1118,7 +1122,7 @@ export default function MerchantProducts() {
           });
         }
         
-        const urlsArray = Array.from(urlsToDel).filter(u => u && u.includes('amazonaws.com'));
+        const urlsArray = Array.from(urlsToDel).filter(u => isManagedStorageUrl(u));
         if (urlsArray.length > 0) {
           fetch('/api/upload', {
             method: 'DELETE',
@@ -1127,7 +1131,7 @@ export default function MerchantProducts() {
               'Authorization': `Bearer ${auth.currentUser ? await auth.currentUser.getIdToken() : ''}`
             },
             body: JSON.stringify({ fileUrls: urlsArray }),
-          }).catch(err => console.error('Failed to delete S3 images for product', err));
+          }).catch(err => console.error('Failed to delete R2 images for product', err));
         }
 
         // Delete from Meta Catalog
@@ -1350,7 +1354,7 @@ export default function MerchantProducts() {
           headers: { 'Content-Type': file.type },
           body: file,
         });
-        if (!uploadResponse.ok) throw new Error('Failed to upload file to S3');
+        if (!uploadResponse.ok) throw new Error('Failed to upload file to storage');
         return fileUrl;
       });
 
@@ -1399,7 +1403,7 @@ export default function MerchantProducts() {
           headers: { 'Content-Type': file.type },
           body: file,
         });
-        if (!uploadResponse.ok) throw new Error('Failed to upload file to S3');
+        if (!uploadResponse.ok) throw new Error('Failed to upload file to storage');
         
         if (formErrors.imageUrls) {
           setFormErrors(prev => {
@@ -1465,7 +1469,7 @@ export default function MerchantProducts() {
         headers: { 'Content-Type': file.type },
         body: file,
       });
-      if (!uploadResponse.ok) throw new Error('Failed to upload file to S3');
+      if (!uploadResponse.ok) throw new Error('Failed to upload file to storage');
       
       setEditForm((prev: any) => {
         const variants = [...(prev.variants || [])];
@@ -1875,14 +1879,17 @@ export default function MerchantProducts() {
       clearDraft();
 
       if (imagesToDelete.length > 0) {
-        fetch('/api/upload', {
-            method: 'DELETE',
-            headers: { 
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${auth.currentUser ? await auth.currentUser.getIdToken() : ''}`
-            },
-          body: JSON.stringify({ fileUrls: imagesToDelete.filter(u => u.includes('amazonaws.com')) }),
-        }).catch(err => console.error('Failed to delete removed images', err));
+        const managedImagesToDelete = imagesToDelete.filter(u => isManagedStorageUrl(u));
+        if (managedImagesToDelete.length > 0) {
+          fetch('/api/upload', {
+              method: 'DELETE',
+              headers: { 
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${auth.currentUser ? await auth.currentUser.getIdToken() : ''}`
+              },
+            body: JSON.stringify({ fileUrls: managedImagesToDelete }),
+          }).catch(err => console.error('Failed to delete removed images', err));
+        }
         setImagesToDelete([]);
       }
 

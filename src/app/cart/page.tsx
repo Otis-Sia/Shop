@@ -2,10 +2,9 @@
 import { STORE_CONFIG } from '@/lib/config/store';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
 import { getCart, removeFromCart, updateCartItem, CartItem } from '@/lib/api/cart';
-import { auth } from '@/lib/firebase';
-import { onAuthStateChanged } from 'firebase/auth';
-import { getUserProfile } from '@/lib/api/auth';
+import { useAuth } from '@/components/providers/AuthProvider';
 import Icon from '@/components/Icon';
 import { CURRENCY_CONFIG } from '@/lib/utils/currency';
 
@@ -13,7 +12,7 @@ export default function CartPage() {
   const [items, setItems] = useState<CartItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [total, setTotal] = useState(0);
-  const [userRole, setUserRole] = useState<'customer' | 'admin' | 'merchant' | 'guest'>('guest');
+  const { role: userRole } = useAuth();
 
   const loadCart = async () => {
     try {
@@ -47,32 +46,12 @@ export default function CartPage() {
   };
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (user) {
-        try {
-          const profile = await getUserProfile(user.uid);
-          if (profile && profile.role) {
-            setUserRole(profile.role);
-          } else {
-            setUserRole('customer');
-          }
-          if (!profile || !['admin', 'merchant'].includes(profile.role as string)) {
-            loadCart();
-          } else {
-            setLoading(false);
-          }
-        } catch (err) {
-          console.error("Error fetching user profile:", err);
-          setUserRole('customer');
-          loadCart();
-        }
-      } else {
-        setUserRole('guest');
-        loadCart();
-      }
-    });
-    return () => unsubscribe();
-  }, []);
+    if (userRole !== 'admin' && userRole !== 'merchant') {
+      loadCart();
+    } else {
+      setLoading(false);
+    }
+  }, [userRole]);
 
   const handleQuantityChange = async (cartItemId: number | string, newQty: number) => {
     if (newQty < 1) return;
@@ -196,10 +175,12 @@ export default function CartPage() {
                     {/* Item Details */}
                     <div className="flex flex-col sm:flex-row items-start gap-4 flex-grow col-span-1 md:col-span-6">
                       <div className="w-24 h-24 bg-surface-container-low border-2 border-on-surface flex-shrink-0 flex items-center justify-center p-2 relative overflow-hidden">
-                        <img 
+                        <Image 
                           src={variantImageUrl || product.image_url || STORE_CONFIG.defaultFallbackImage} 
                           alt={product.name || 'Product'} 
-                          className="w-full h-full object-contain"
+                          fill
+                          sizes="96px"
+                          className="object-contain p-1"
                         />
                       </div>
                       <div className="flex flex-col gap-1 w-full max-w-xs">

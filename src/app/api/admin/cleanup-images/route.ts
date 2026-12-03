@@ -1,40 +1,88 @@
 import { NextResponse } from 'next/server';
 import { getProducts } from '@/lib/api/products';
-import { listAllS3Files, deleteFileFromS3 } from '@/lib/s3';
+import { listAllStorageFiles, deleteFileFromStorage } from '@/lib/s3';
+import { getServiceSupabase } from '@/lib/supabase/server';
+import { verifyIdToken } from '@/lib/firebase-auth-edge';
 
 export const dynamic = 'force-dynamic';
 
-// Important: This should ideally be protected by admin authentication!
 export async function POST(request: Request) {
   try {
+    const authHeader = request.headers.get('Authorization');
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const token = authHeader.split('Bearer ')[1];
+    try {
+      await verifyIdToken(token);
+    } catch (authError) {
+      console.error('Token verification failed:', authError);
+      return NextResponse.json({ error: 'Unauthorized - Invalid Token' }, { status: 401 });
+    }
+
     // 1. Fetch all products
     const products = await getProducts();
 
-    // 2. Collect all valid image URLs used in Firestore
+    // 2. Collect all valid media URLs referenced in the database
     const validImageUrls = new Set<string>();
-    products.forEach(p => {
+    products.forEach((p: any) => {
       if (p.image_url) validImageUrls.add(p.image_url);
-      if (p.imageUrls) p.imageUrls.forEach(url => validImageUrls.add(url));
-      if (p.additional_images) p.additional_images.forEach(url => validImageUrls.add(url));
-      if (p.variants) {
-        p.variants.forEach(v => {
-          if (v.imageUrl) validImageUrls.add(v.imageUrl);
+      if (p.video_url) validImageUrls.add(p.video_url);
+      if (p.imageUrls) p.imageUrls.forEach((url: string) => url && validImageUrls.add(url));
+      if (p.additional_images) p.additional_images.forEach((url: string) => url && validImageUrls.add(url));
+      if (Array.isArray(p.media)) {
+        p.media.forEach((m: any) => {
+          if (m?.url) validImageUrls.add(m.url);
+        });
+      }
+      if (Array.isArray(p.variants)) {
+        p.variants.forEach((v: any) => {
+          if (v?.imageUrl) validImageUrls.add(v.imageUrl);
+          if (v?.image_url) validImageUrls.add(v.image_url);
+          if (Array.isArray(v?.images)) {
+            v.images.forEach((img: any) => {
+              const url = typeof img === 'string' ? img : img?.url;
+              if (url) validImageUrls.add(url);
+            });
+          }
         });
       }
     });
 
-    // 3. Fetch all files from S3 bucket
-    const allS3Files = await listAllS3Files();
+    // Also preserve merchant profile logos and banners
+    try {
+      const supabase = getServiceSupabase();
+      const { data: users } = await supabase
+        .from('users')
+        .select('logo_url, banner_url');
 
-    // 4. Identify orphaned files (files in S3 but not in Firestore)
-    const orphanedFiles = allS3Files.filter(fileUrl => !validImageUrls.has(fileUrl));
+      if (users) {
+        users.forEach((u: any) => {
+          if (u.logo_url) validImageUrls.add(u.logo_url);
+          if (u.banner_url) validImageUrls.add(u.banner_url);
+        });
+      }
+    } catch (userFetchErr) {
+      console.error('Failed to fetch user branding URLs during cleanup:', userFetchErr);
+      return NextResponse.json(
+        { error: 'Aborted cleanup to protect user branding assets' },
+        { status: 500 }
+      );
+    }
+
+    // 3. Fetch all files from Cloudflare R2 bucket
+    const allStorageFiles = await listAllStorageFiles();
+
+    // 4. Identify orphaned files
+    const orphanedFiles = allStorageFiles.filter(fileUrl => !validImageUrls.has(fileUrl));
 
     // 5. Delete orphaned files
     let deletedCount = 0;
     if (orphanedFiles.length > 0) {
       await Promise.all(
         orphanedFiles.map(async (fileUrl) => {
-          await deleteFileFromS3(fileUrl);
+          await deleteFileFromStorage(fileUrl);
           deletedCount++;
         })
       );
@@ -42,8 +90,8 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       message: 'Cleanup successful',
-      totalS3Files: allS3Files.length,
-      validFirestoreImages: validImageUrls.size,
+      totalStorageFiles: allStorageFiles.length,
+      validReferencedImages: validImageUrls.size,
       orphanedFilesDeleted: deletedCount,
     });
   } catch (error: any) {

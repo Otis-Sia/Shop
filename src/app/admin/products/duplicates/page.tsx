@@ -32,22 +32,7 @@ export default function DeduplicatePage() {
   const [duplicateGroups, setDuplicateGroups] = useState<Product[][]>([]);
   const { showToast } = useToast();
 
-  useEffect(() => {
-    async function load() {
-      try {
-        const data = await getProducts({ limit: 1000 });
-        setProducts(data);
-        scanDuplicates(data);
-      } catch (err: any) {
-        showToast(err.message, "error");
-      } finally {
-        setLoading(false);
-      }
-    }
-    load();
-  }, []);
-
-  const scanDuplicates = (allProds: Product[]) => {
+  const scanDuplicates = React.useCallback((allProds: Product[]) => {
     const groups: Product[][] = [];
     const visited = new Set<number|string>();
 
@@ -69,7 +54,22 @@ export default function DeduplicatePage() {
       }
     }
     setDuplicateGroups(groups);
-  };
+  }, []);
+
+  useEffect(() => {
+    async function load() {
+      try {
+        const data = await getProducts({ limit: 1000 });
+        setProducts(data);
+        scanDuplicates(data);
+      } catch (err: any) {
+        showToast(err.message, "error");
+      } finally {
+        setLoading(false);
+      }
+    }
+    load();
+  }, [scanDuplicates, showToast]);
 
   const handleDelete = async (id: string | number) => {
     if (!window.confirm("Are you sure you want to delete this product?")) return;

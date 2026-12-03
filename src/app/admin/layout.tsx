@@ -1,44 +1,26 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { onAuthStateChanged } from "firebase/auth";
-import { auth } from "@/lib/firebase";
-import { getUserProfile } from "@/lib/api/auth";
+import { useAuth } from "@/components/providers/AuthProvider";
 import Link from "next/link";
 import { Package, ShoppingCart, LayoutDashboard, Settings, Users, BarChart3 } from "lucide-react";
 
 export default function MerchantLayout({ children }: { children: React.ReactNode }) {
-  const [loading, setLoading] = useState(true);
-  const [isMerchant, setIsMerchant] = useState(false);
+  const { firebaseUser, role, loading } = useAuth();
   const router = useRouter();
 
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (!user) {
-        // Not logged in -> redirect to auth screen
-        router.push("/login?redirect=/admin");
-      } else {
-        // Check if the user has the 'merchant' or 'admin' role
-        try {
-          const profile = await getUserProfile(user.uid);
-          const role = profile?.role;
-          if (role === "merchant" || role === "admin") {
-            setIsMerchant(true);
-          } else {
-            // Logged in, but NOT a merchant -> redirect to home
-            router.push("/");
-          }
-        } catch (error) {
-          console.error("Error checking merchant access:", error);
-          router.push("/");
-        }
-      }
-      setLoading(false);
-    });
+  const isMerchant = role === "merchant" || role === "admin";
 
-    return () => unsubscribe();
-  }, [router]);
+  useEffect(() => {
+    if (loading) return;
+
+    if (!firebaseUser) {
+      router.push("/login?redirect=/admin");
+    } else if (!isMerchant) {
+      router.push("/");
+    }
+  }, [loading, firebaseUser, isMerchant, router]);
 
   if (loading) {
     return (

@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { login, register, loginWithGoogle, checkEmailExists, subscribeToAuthChanges, getUserProfile } from '@/lib/api/auth';
 import { syncLocalCartToFirestore } from '@/lib/api/cart';
 import Icon from '@/components/Icon';
@@ -11,6 +12,7 @@ interface UnifiedAuthProps {
 }
 
 export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) {
+  const router = useRouter();
   const [step, setStep] = useState<'email' | 'login' | 'signup'>('email');
   
   // Fields
@@ -32,12 +34,10 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
           const profile = await getUserProfile(firebaseUser.uid);
           if (profile) {
             const userRole = profile.role || 'customer';
-            if (userRole === 'admin') {
-              window.location.href = '/admin';
-            } else if (userRole === 'merchant') {
-              window.location.href = '/merchant';
+            if (userRole === 'admin' || userRole === 'merchant') {
+              router.push('/admin');
             } else {
-              window.location.href = '/products';
+              router.push('/products');
             }
           }
         } catch (error) {
@@ -76,12 +76,10 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
       await syncLocalCartToFirestore(user.uid);
       
       const userRole = (user as any).role || 'customer';
-      if (userRole === 'admin') {
-        window.location.href = '/admin';
-      } else if (userRole === 'merchant') {
-        window.location.href = '/merchant';
+      if (userRole === 'admin' || userRole === 'merchant') {
+        router.push('/admin');
       } else {
-        window.location.href = '/products';
+        router.push('/products');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'An error occurred during sign in.');
@@ -106,12 +104,10 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
       await syncLocalCartToFirestore(user.uid);
       
       const userRole = (user as any).role || 'customer';
-      if (userRole === 'admin') {
-        window.location.href = '/admin';
-      } else if (userRole === 'merchant') {
-        window.location.href = '/merchant';
+      if (userRole === 'admin' || userRole === 'merchant') {
+        router.push('/admin');
       } else {
-        window.location.href = '/products';
+        router.push('/products');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'An error occurred during registration.');
@@ -187,7 +183,7 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
                   <span className="font-bold text-xs md:text-sm text-secondary">{email}</span>
                   <button type="button" onClick={() => setStep('email')} className="text-[10px] md:text-xs uppercase font-bold text-primary-container hover:underline">Edit</button>
                 </div>
-                <p className="text-secondary text-xs md:text-sm">It looks like you are new here. Let's get you set up.</p>
+                <p className="text-secondary text-xs md:text-sm">It looks like you are new here. Let&apos;s get you set up.</p>
               </>
             )}
           </div>

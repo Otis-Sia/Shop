@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { generatePresignedUploadUrl } from '@/lib/s3';
+import { generatePresignedUploadUrl, deleteFileFromStorage } from '@/lib/s3';
 import { verifyIdToken } from '@/lib/firebase-auth-edge';
 
 export const dynamic = 'force-dynamic';
@@ -37,8 +37,11 @@ export async function POST(request: Request) {
       );
     }
 
-    // Generate a unique file name to avoid collisions
-    const uniqueFileName = `${Date.now()}-${Math.random().toString(36).substring(2, 9)}-${fileName}`;
+    // Sanitize filename and generate a unique key to avoid collisions
+    const safeFileName = String(fileName)
+      .trim()
+      .replace(/[^a-zA-Z0-9._-]/g, '_');
+    const uniqueFileName = `${Date.now()}-${Math.random().toString(36).substring(2, 9)}-${safeFileName}`;
 
     // Get the pre-signed URL and final file URL
     const { signedUrl, fileUrl } = await generatePresignedUploadUrl(
@@ -76,13 +79,11 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ error: 'Missing or invalid fileUrls array' }, { status: 400 });
     }
 
-    const { deleteFileFromS3 } = await import('@/lib/s3');
-    
-    await Promise.all(fileUrls.map(url => deleteFileFromS3(url)));
+    await Promise.all(fileUrls.map((url: string) => deleteFileFromStorage(url)));
 
     return NextResponse.json({ message: 'Files deleted successfully' });
   } catch (error) {
-    console.error('Error deleting S3 files:', error);
+    console.error('Error deleting R2 files:', error);
     return NextResponse.json({ error: 'Failed to delete files' }, { status: 500 });
   }
 }

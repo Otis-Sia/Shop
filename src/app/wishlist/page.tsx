@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
 import { getWishlist, removeFromWishlist } from '@/lib/api/wishlist';
 import { addToCart } from '@/lib/api/cart';
 import { trackAddToCart } from '@/lib/api/analytics';
@@ -10,30 +11,17 @@ import { auth } from '@/lib/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { getUserProfile } from '@/lib/api/auth';
 import { canAddToCartRole } from '@/lib/access';
+import { useToast } from '@/components/providers/ToastProvider';
 import Icon from '@/components/Icon';
 
-interface Toast {
-  id: number;
-  message: string;
-  type: 'success' | 'info';
-}
-
 export default function WishlistPage() {
+  const { showToast } = useToast();
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [removingId, setRemovingId] = useState<number | null>(null);
   const [addingToCart, setAddingToCart] = useState<Record<number, boolean>>({});
   const [addedToCart, setAddedToCart] = useState<Record<number, boolean>>({});
   const [userRole, setUserRole] = useState<'customer' | 'admin' | 'merchant' | 'guest'>('guest');
-  const [toasts, setToasts] = useState<Toast[]>([]);
-
-  const showToast = (message: string, type: 'success' | 'info' = 'success') => {
-    const id = Date.now();
-    setToasts(prev => [...prev, { id, message, type }]);
-    setTimeout(() => {
-      setToasts(prev => prev.filter(t => t.id !== id));
-    }, 3000);
-  };
 
   const fetchWishlist = async () => {
     setLoading(true);
@@ -175,11 +163,12 @@ export default function WishlistPage() {
                     href={`/products/${product.id}`}
                     className="block relative overflow-hidden bg-surface-container-low border-b-2 border-on-surface aspect-[4/3]"
                   >
-                    <img
+                    <Image
                       src={product.image_url || 'https://via.placeholder.com/150'}
                       alt={product.name}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                      loading="lazy"
+                      fill
+                      sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
+                      className="object-cover group-hover:scale-105 transition-transform duration-500"
                     />
                     {discount > 0 && (
                       <span className="absolute top-3 right-3 bg-error-container text-on-error-container border border-error text-[10px] font-black uppercase px-2.5 py-1">
@@ -244,40 +233,6 @@ export default function WishlistPage() {
           </div>
         </>
       )}
-
-      {/* Toast Notifications */}
-      <div className="fixed bottom-6 right-6 z-50 flex flex-col gap-3 pointer-events-none">
-        {toasts.map((toast) => (
-          <div
-            key={toast.id}
-            className={`pointer-events-auto px-5 py-3 border-2 border-on-surface shadow-[4px_4px_0px_0px_var(--color-on-surface)] font-bold text-xs uppercase tracking-wider flex items-center gap-2 animate-[slideInRight_0.3s_ease-out] ${
-              toast.type === 'success'
-                ? 'bg-surface-container text-green-500 dark:text-green-400'
-                : 'bg-surface-container text-on-surface'
-            }`}
-          >
-            <Icon
-              name={toast.type === 'success' ? 'check_circle' : 'info'}
-              className="text-base"
-            />
-            {toast.message}
-          </div>
-        ))}
-      </div>
-
-      {/* Inline animation keyframes */}
-      <style jsx>{`
-        @keyframes slideInRight {
-          from {
-            opacity: 0;
-            transform: translateX(100%);
-          }
-          to {
-            opacity: 1;
-            transform: translateX(0);
-          }
-        }
-      `}</style>
     </main>
   );
 }

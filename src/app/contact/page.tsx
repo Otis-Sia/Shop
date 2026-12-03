@@ -48,7 +48,7 @@ export default function ContactPage() {
 
       <div className="text-center space-y-4 max-w-2xl mx-auto">
         <h1 className="font-headline-md text-4xl md:text-5xl font-black uppercase tracking-tight text-on-surface">Get in Touch</h1>
-        <p className="font-body-md text-sm text-secondary font-medium">Have a question about an order, our products, or anything else? We'd love to hear from you.</p>
+        <p className="font-body-md text-sm text-secondary font-medium">Have a question about an order, our products, or anything else? We&apos;d love to hear from you.</p>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-12 max-w-6xl mx-auto">
@@ -60,7 +60,7 @@ export default function ContactPage() {
             <div className="bg-green-50 border-2 border-green-600 p-8 text-center space-y-4">
               <Icon name="check_circle" className="text-5xl text-green-600 mx-auto" />
               <h3 className="font-headline-md font-bold text-xl uppercase text-green-800">Message Sent!</h3>
-              <p className="text-sm font-semibold text-green-700">Thank you for reaching out. We'll get back to you within 24 hours.</p>
+              <p className="text-sm font-semibold text-green-700">Thank you for reaching out. We&apos;ll get back to you within 24 hours.</p>
               <button 
                 onClick={() => setStatus('idle')}
                 className="mt-4 border-2 border-green-600 px-6 py-2 font-bold text-xs uppercase tracking-wider text-green-800 hover:bg-green-600 hover:text-white transition-colors"

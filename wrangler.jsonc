@@ -18,7 +18,12 @@
     "NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET": "juj4-b881b.firebasestorage.app",
     "NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID": "166068706561",
     "NEXT_PUBLIC_FIREBASE_APP_ID": "1:166068706561:web:afe881491bd27fb741cf00",
-    "NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID": "G-546837FYN4"
+    "NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID": "G-546837FYN4",
+    "R2_ACCOUNT_ID": "39e34bbaefe5495583fa6ce9e52ca9a2",
+    "R2_BUCKET_NAME": "cepine-shop-media",
+    "R2_ENDPOINT": "https://39e34bbaefe5495583fa6ce9e52ca9a2.r2.cloudflarestorage.com",
+    "R2_PUBLIC_URL": "https://media.shop.cepine.com",
+    "NEXT_PUBLIC_STORAGE_DOMAIN": "media.shop.cepine.com"
   },
   "observability": {
     "enabled": true
