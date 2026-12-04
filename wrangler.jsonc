@@ -11,6 +11,12 @@
     "directory": ".open-next/assets",
     "binding": "ASSETS"
   },
+  "r2_buckets": [
+    {
+      "binding": "R2_BUCKET",
+      "bucket_name": "cepine-shop-media"
+    }
+  ],
   "vars": {
     "NEXT_PUBLIC_FIREBASE_API_KEY": "AIzaSyBPtO7pm6I-WSEJh756RXb5B8RYBQr8Uyg",
     "NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN": "juj4-b881b.firebaseapp.com",

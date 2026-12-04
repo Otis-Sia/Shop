@@ -22,6 +22,10 @@ if (hasUpstashKeys) {
 }
 
 export async function middleware(request: NextRequest) {
+  if (request.nextUrl.pathname === '/api/upload' && request.method === 'PUT') {
+    return NextResponse.next();
+  }
+
   // If the Upstash keys are missing, bypass rate limiting.
   // This failsafe ensures the app doesn't crash during development or setup.
   if (!ratelimit) {
