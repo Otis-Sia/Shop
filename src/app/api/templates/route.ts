@@ -1,25 +1,15 @@
 import { NextResponse } from 'next/server';
-import { verifyIdToken } from '@/lib/firebase-auth-edge';
 import { getServiceSupabase } from '@/lib/supabase/server';
+import { requireRole } from '@/lib/server/auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
   try {
-    const authHeader = request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return NextResponse.json({ templates: [] });
-    }
+    const roleCheck = await requireRole(request, ['admin', 'merchant']);
+    if (roleCheck.error) return roleCheck.error;
 
-    const token = authHeader.split('Bearer ')[1];
-    let decoded;
-    try {
-      decoded = await verifyIdToken(token);
-    } catch {
-      return NextResponse.json({ templates: [] });
-    }
-
-    const uid = decoded.sub;
+    const uid = roleCheck.auth.uid;
     const supabase = getServiceSupabase();
 
     const { data: templates, error } = await supabase
@@ -36,7 +26,7 @@ export async function GET(request: Request) {
       name: t.name,
       data: typeof t.data === 'string' ? JSON.parse(t.data) : t.data,
       createdAt: t.created_at,
-      updatedAt: t.updated_at
+      updatedAt: t.updated_at,
     }));
 
     return NextResponse.json({ templates: formatted });
@@ -48,24 +38,30 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const authHeader = request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const roleCheck = await requireRole(request, ['admin', 'merchant']);
+    if (roleCheck.error) return roleCheck.error;
 
-    const token = authHeader.split('Bearer ')[1];
-    let decoded;
-    try {
-      decoded = await verifyIdToken(token);
-    } catch {
-      return NextResponse.json({ error: 'Unauthorized: Invalid token' }, { status: 401 });
-    }
-
-    const uid = decoded.sub;
+    const { uid, isAdmin } = roleCheck.auth;
     const body = await request.json();
     const supabase = getServiceSupabase();
 
-    const templateId = body.id || `tpl_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const requestedId = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : null;
+
+    if (requestedId) {
+      // Prevent cross-merchant template hijacking IDOR
+      const { data: existing } = await supabase
+        .from('product_templates')
+        .select('id, merchant_id')
+        .eq('id', requestedId)
+        .maybeSingle();
+
+      if (existing && existing.merchant_id !== uid && !isAdmin) {
+        return NextResponse.json({ error: 'Forbidden: You do not own this template' }, { status: 403 });
+      }
+    }
+
+    const templateId = requestedId || `tpl_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const now = new Date().toISOString();
     const { data, error } = await supabase
       .from('product_templates')
       .upsert({
@@ -73,8 +69,7 @@ export async function POST(request: Request) {
         merchant_id: uid,
         name: body.name || 'Untitled Template',
         data: body.data || {},
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
+        updated_at: now,
       })
       .select()
       .single();
@@ -90,20 +85,10 @@ export async function POST(request: Request) {
 
 export async function DELETE(request: Request) {
   try {
-    const authHeader = request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const roleCheck = await requireRole(request, ['admin', 'merchant']);
+    if (roleCheck.error) return roleCheck.error;
 
-    const token = authHeader.split('Bearer ')[1];
-    let decoded;
-    try {
-      decoded = await verifyIdToken(token);
-    } catch {
-      return NextResponse.json({ error: 'Unauthorized: Invalid token' }, { status: 401 });
-    }
-
-    const uid = decoded.sub;
+    const uid = roleCheck.auth.uid;
     const { searchParams } = new URL(request.url);
     const templateId = searchParams.get('id');
 

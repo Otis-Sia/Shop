@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
-import { verifyIdToken } from '@/lib/firebase-auth-edge';
 import { getServiceSupabase } from '@/lib/supabase/server';
+import { requireAuth } from '@/lib/server/auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,6 +9,10 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authResult = await requireAuth(request);
+    if (authResult.error) return authResult.error;
+
+    const uid = authResult.auth.uid;
     const { id } = await params;
     const supabase = getServiceSupabase();
 
@@ -18,8 +22,8 @@ export async function GET(
       .eq('id', id)
       .maybeSingle();
 
-    if (!order) {
-      // Fallback: search by checkout_id
+    if (!order && !error) {
+      // Fallback: search by checkout_id (scoped to caller unless admin)
       const { data: checkoutOrder, error: chkError } = await supabase
         .from('orders')
         .select('*')
@@ -35,12 +39,37 @@ export async function GET(
 
     if (error) {
       console.error('Error fetching order from Supabase:', error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ error: 'Failed to fetch order' }, { status: 500 });
     }
 
     if (!order) {
       return NextResponse.json({ error: 'Order not found' }, { status: 404 });
     }
+
+    // Verify ownership or admin access
+    const { data: profile } = await supabase
+      .from('users')
+      .select('role')
+      .eq('uid', uid)
+      .maybeSingle();
+
+    const isAdmin = profile?.role === 'admin';
+    const isMerchantOwner = order.merchant_id === uid;
+    const isBuyer = order.user_id === uid;
+
+    if (!isBuyer && !isMerchantOwner && !isAdmin) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    const rawItems = typeof order.items === 'string' ? JSON.parse(order.items) : (order.items || []);
+    const canSeeSupplier = isAdmin || isMerchantOwner;
+    const safeItems = Array.isArray(rawItems)
+      ? rawItems.map((item: any) => {
+          if (canSeeSupplier) return item;
+          const { supplierName: _sup, ...rest } = item || {};
+          return rest;
+        })
+      : [];
 
     const formattedOrder = {
       id: order.id,
@@ -54,12 +83,12 @@ export async function GET(
       contactInformation: typeof order.contact_information === 'string' ? JSON.parse(order.contact_information) : order.contact_information,
       shippingAddress: typeof order.shipping_address === 'string' ? JSON.parse(order.shipping_address) : order.shipping_address,
       shippingInformation: typeof order.shipping_information === 'string' ? JSON.parse(order.shipping_information) : order.shipping_information,
-      items: typeof order.items === 'string' ? JSON.parse(order.items) : order.items,
-      paymentMethod: order.payment_method || 'demo_card',
+      items: safeItems,
+      paymentMethod: order.payment_method || 'mpesa',
       paymentStatus: order.payment_status || 'pending',
       mpesaReceiptNumber: order.mpesa_receipt_number || null,
       createdAt: order.created_at,
-      updatedAt: order.updated_at
+      updatedAt: order.updated_at,
     };
 
     return NextResponse.json({ order: formattedOrder });

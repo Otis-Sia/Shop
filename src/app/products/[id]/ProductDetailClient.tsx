@@ -9,6 +9,7 @@ import { canAddToCartRole } from '@/lib/access';
 import { addToWishlist, removeFromWishlist, isInWishlist } from '@/lib/api/wishlist';
 import { Product } from '@/lib/data/products-data';
 import { trackProductView, trackAddToCart, trackAddToWishlist } from '@/lib/api/analytics';
+import { resolveEffectiveUnitPrice } from '@/lib/pricing/resolve-price';
 import Icon from '@/components/Icon';
 import ProductReviews from '@/components/shop/ProductReviews';
 import ProductRatingBadge from '@/components/shop/ProductRatingBadge';
@@ -63,20 +64,31 @@ export default function ProductDetailClient({ initialProduct, productId }: Produ
     }
   }, [productId]);
 
-  // Gallery items assembly
+  // Gallery items assembly (always includes primary image first)
   const galleryItems = [
+    ...(product.image_url ? [{ src: product.image_url, label: 'Main Image' }] : []),
     ...(product.additional_images?.map((img, i) => ({ src: img, label: `Angle ${i + 1}` })) || []),
     ...(product.variants?.filter((v: any) => v?.imageUrl).map((v: any, i: number) => ({ src: v.imageUrl, label: v.name || `Variant ${i + 1}` })) || [])
   ].filter((item, idx, self) => item.src && self.findIndex(t => t.src === item.src) === idx);
 
-  // Variant matching
+  const hasColorOptions = Boolean(product.colors && product.colors.length > 0);
+  const hasSizeOptions = Boolean(product.sizes && product.sizes.length > 0);
+  const hasVariantsList = Boolean(product.hasVariants && product.variants && product.variants.length > 0);
+  const showDirectVariantPicker =
+    hasVariantsList &&
+    (!hasColorOptions && !hasSizeOptions ||
+      product.variants!.some((v: any) => !v.color && !v.size));
+
+  // Variant matching for color-only, size-only, and color+size combinations
   useEffect(() => {
     if (!product.variants || product.variants.length === 0) return;
 
-    if (selectedColor && selectedSize) {
+    const readyColor = !hasColorOptions || Boolean(selectedColor);
+    const readySize = !hasSizeOptions || Boolean(selectedSize);
+    if ((hasColorOptions || hasSizeOptions) && readyColor && readySize) {
       const idx = product.variants.findIndex((v: any) => {
-        const matchSize = v.size ? v.size === selectedSize : true;
-        const matchColor = v.color ? v.color === selectedColor : true;
+        const matchSize = selectedSize ? v.size === selectedSize : true;
+        const matchColor = selectedColor ? v.color === selectedColor : true;
         return matchSize && matchColor;
       });
       if (idx !== -1) {
@@ -86,57 +98,79 @@ export default function ProductDetailClient({ initialProduct, productId }: Produ
         }
       }
     }
-  }, [selectedColor, selectedSize, product.variants]);
+  }, [selectedColor, selectedSize, product.variants, hasColorOptions, hasSizeOptions]);
 
-  // Pricing calculations
-  const rawBasePrice = product.price ? Number(product.price) : 0;
-  let activePrice = rawBasePrice;
+  const selectedVariant =
+    selectedVariantIndex !== null && product.variants?.[selectedVariantIndex]
+      ? product.variants[selectedVariantIndex]
+      : null;
 
-  if (selectedVariantIndex !== null && product.variants && product.variants[selectedVariantIndex]) {
-    const rawVariantPrice = product.variants[selectedVariantIndex].price;
-    if (!(rawVariantPrice === '' || rawVariantPrice === null || rawVariantPrice === undefined || Number(rawVariantPrice) === 0)) {
-      const variantPrice = Number(rawVariantPrice);
-      activePrice = Number.isFinite(variantPrice) ? variantPrice : rawBasePrice;
-    }
-  }
+  // Authoritative pricing calculations matching catalog, cart, and checkout API
+  const priceInfo = resolveEffectiveUnitPrice({
+    price: product.price,
+    salePrice: product.salePrice,
+    saleStartDate: product.saleStartDate,
+    saleEndDate: product.saleEndDate,
+    discount: product.discount,
+    variantPrice: selectedVariant?.price,
+  });
 
-  const discount = product.discount ? Number(product.discount) : 0;
-  const finalPrice = discount > 0 ? activePrice * (1 - discount / 100) : activePrice;
-  const hasDiscount = discount > 0;
-  const exactSavings = activePrice - finalPrice;
+  const activePrice = priceInfo.originalPrice;
+  const finalPrice = priceInfo.unitPrice;
+  const hasDiscount = priceInfo.hasDiscount;
+  const exactSavings = priceInfo.savings;
+  const discountPercent = priceInfo.discountPercent;
+
+  // Authoritative stock availability
+  const isTracked = product.trackInventory !== false;
+  const allowBackorders = Boolean(product.allowBackorders);
+  const availableStock = selectedVariant
+    ? (selectedVariant.stock !== undefined && selectedVariant.stock !== null ? Number(selectedVariant.stock) : null)
+    : (product.stock !== undefined && product.stock !== null ? Number(product.stock) : null);
+  const isOutOfStock = isTracked && !allowBackorders && availableStock !== null && availableStock <= 0;
+  const maxOrderQty =
+    isTracked && !allowBackorders && availableStock !== null && availableStock > 0
+      ? availableStock
+      : 999;
 
   const handleAddToCart = async () => {
     setValidationError(null);
 
+    if (isOutOfStock) {
+      setValidationError('This item is currently out of stock.');
+      return;
+    }
+
     // Validation for color
-    if (product.colors && product.colors.length > 0 && !selectedColor) {
+    if (hasColorOptions && !selectedColor) {
       setValidationError('Please select a color before adding to cart.');
       return;
     }
 
     // Validation for size
-    if (product.sizes && product.sizes.length > 0 && !selectedSize) {
+    if (hasSizeOptions && !selectedSize) {
       setValidationError('Please select a size before adding to cart.');
       return;
     }
 
     // Validation for variants
-    if (product.hasVariants && product.variants && product.variants.length > 0 && selectedVariantIndex === null) {
-      setValidationError('Please select a product variant before adding to cart.');
+    if (hasVariantsList && selectedVariantIndex === null) {
+      setValidationError('Please select a product option before adding to cart.');
       return;
     }
 
+    const clampedQty = Math.min(quantity, maxOrderQty);
     setCartStatus('adding');
     try {
       await addToCart(
         product.id,
-        quantity,
-        selectedColor || undefined,
-        selectedSize || undefined,
+        clampedQty,
+        selectedColor || selectedVariant?.color || undefined,
+        selectedSize || selectedVariant?.size || undefined,
         selectedVariantIndex !== null ? selectedVariantIndex : undefined
       );
       setCartStatus('added');
-      trackAddToCart(product.id, quantity);
+      trackAddToCart(product.id, clampedQty);
       setTimeout(() => setCartStatus('idle'), 2500);
     } catch (err) {
       console.error('Error adding to cart:', err);
@@ -211,45 +245,27 @@ export default function ProductDetailClient({ initialProduct, productId }: Produ
           </div>
 
           {/* Additional Images Roll */}
-          {galleryItems.length > 0 && (
+          {galleryItems.length > 1 && (
             <div className="flex gap-3 overflow-x-auto no-scrollbar py-2">
-              <button
-                type="button"
-                onClick={() => setActiveImage(product.image_url || galleryItems[0]?.src || null)}
-                aria-label="View main product image"
-                className={`relative w-16 h-20 md:w-20 md:h-24 bg-surface-container-low border-2 overflow-hidden flex-shrink-0 active:scale-95 transition-all ${
-                  activeImage === (product.image_url || galleryItems[0]?.src) ? 'border-primary-container ring-2 ring-primary-container' : 'border-on-surface'
-                }`}
-              >
-                <Image
-                  src={product.image_url || galleryItems[0]?.src || ''}
-                  alt="Base main image"
-                  fill
-                  sizes="80px"
-                  className="object-contain"
-                />
-              </button>
-              {galleryItems
-                .filter((item) => item.src !== (product.image_url || galleryItems[0]?.src))
-                .map((item, idx) => (
-                  <button
-                    key={`${item.src}-${idx}`}
-                    type="button"
-                    onClick={() => setActiveImage(item.src)}
-                    aria-label={`View ${item.label}`}
-                    className={`relative w-16 h-20 md:w-20 md:h-24 bg-surface-container-low border-2 overflow-hidden flex-shrink-0 active:scale-95 transition-all ${
-                      activeImage === item.src ? 'border-primary-container ring-2 ring-primary-container' : 'border-on-surface'
-                    }`}
-                  >
-                    <Image
-                      src={item.src}
-                      alt={item.label}
-                      fill
-                      sizes="80px"
-                      className="object-contain"
-                    />
-                  </button>
-                ))}
+              {galleryItems.map((item, idx) => (
+                <button
+                  key={`${item.src}-${idx}`}
+                  type="button"
+                  onClick={() => setActiveImage(item.src)}
+                  aria-label={`View ${item.label}`}
+                  className={`relative w-16 h-20 md:w-20 md:h-24 bg-surface-container-low border-2 overflow-hidden flex-shrink-0 active:scale-95 transition-all ${
+                    activeImage === item.src ? 'border-primary-container ring-2 ring-primary-container' : 'border-on-surface'
+                  }`}
+                >
+                  <Image
+                    src={item.src}
+                    alt={item.label}
+                    fill
+                    sizes="80px"
+                    className="object-contain"
+                  />
+                </button>
+              ))}
             </div>
           )}
         </div>
@@ -270,13 +286,22 @@ export default function ProductDetailClient({ initialProduct, productId }: Produ
                 initialStats={(product as any).reviewStats} 
               />
               <span className="text-xs text-secondary font-semibold">
-                SKU: {product.sku || 'N/A'}
+                SKU: {selectedVariant?.sku || product.sku || 'N/A'}
               </span>
+              {isOutOfStock ? (
+                <span className="text-[10px] font-black uppercase px-2 py-0.5 bg-error-container text-error border border-error">
+                  Out of Stock
+                </span>
+              ) : isTracked && availableStock !== null && availableStock <= 5 ? (
+                <span className="text-[10px] font-black uppercase px-2 py-0.5 bg-amber-100 text-amber-900 border border-amber-700">
+                  Only {availableStock} left
+                </span>
+              ) : null}
             </div>
           </div>
 
           {/* Pricing & Savings */}
-          <div className="flex items-baseline gap-4">
+          <div className="flex items-baseline flex-wrap gap-4">
             <span className="font-headline-md text-3xl md:text-4xl font-black text-on-surface">
               Ksh {finalPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
@@ -285,9 +310,9 @@ export default function ProductDetailClient({ initialProduct, productId }: Produ
                 Ksh {activePrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
             )}
-            {hasDiscount && (
+            {hasDiscount && discountPercent > 0 && (
               <span className="bg-primary-container text-on-primary-container font-extrabold text-xs px-2 py-0.5 border border-on-surface">
-                Save {discount}%
+                Save {discountPercent}%
               </span>
             )}
           </div>
@@ -362,6 +387,46 @@ export default function ProductDetailClient({ initialProduct, productId }: Produ
             </div>
           )}
 
+          {/* Direct Variant Selection (for variants without color/size axes) */}
+          {showDirectVariantPicker && product.variants && (
+            <div className="space-y-3">
+              <span className="font-headline-md text-xs font-black uppercase tracking-wider text-on-surface block">
+                Select Option:{' '}
+                <span className="text-primary-container font-normal">
+                  {selectedVariant?.name || 'Choose an option'}
+                </span>
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {product.variants.map((variant, idx) => {
+                  const isSelected = selectedVariantIndex === idx;
+                  const label =
+                    variant.name ||
+                    [variant.color, variant.size].filter(Boolean).join(' / ') ||
+                    `Option ${idx + 1}`;
+                  return (
+                    <button
+                      key={variant.id || idx}
+                      type="button"
+                      onClick={() => {
+                        setSelectedVariantIndex(idx);
+                        if (variant.color) setSelectedColor(variant.color);
+                        if (variant.size) setSelectedSize(variant.size);
+                        if (variant.imageUrl) setActiveImage(variant.imageUrl);
+                      }}
+                      className={`px-4 py-2 border-2 text-xs font-bold uppercase transition-all ${
+                        isSelected
+                          ? 'border-primary-container bg-primary-container text-on-primary-container shadow-[2px_2px_0px_0px_var(--color-on-surface)]'
+                          : 'border-on-surface bg-surface text-on-surface hover:bg-surface-container'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Validation Error Banner */}
           {validationError && (
             <div className="p-3 bg-error-container border-2 border-error text-on-error-container font-bold text-xs">
@@ -378,8 +443,9 @@ export default function ProductDetailClient({ initialProduct, productId }: Produ
                   <button
                     type="button"
                     onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                    disabled={isOutOfStock}
                     aria-label="Decrease quantity"
-                    className="w-12 h-full flex items-center justify-center font-black hover:bg-surface-container active:scale-95"
+                    className="w-12 h-full flex items-center justify-center font-black hover:bg-surface-container active:scale-95 disabled:opacity-40"
                   >
                     -
                   </button>
@@ -388,9 +454,10 @@ export default function ProductDetailClient({ initialProduct, productId }: Produ
                   </span>
                   <button
                     type="button"
-                    onClick={() => setQuantity((q) => q + 1)}
+                    onClick={() => setQuantity((q) => Math.min(maxOrderQty, q + 1))}
+                    disabled={isOutOfStock || quantity >= maxOrderQty}
                     aria-label="Increase quantity"
-                    className="w-12 h-full flex items-center justify-center font-black hover:bg-surface-container active:scale-95"
+                    className="w-12 h-full flex items-center justify-center font-black hover:bg-surface-container active:scale-95 disabled:opacity-40"
                   >
                     +
                   </button>
@@ -400,15 +467,21 @@ export default function ProductDetailClient({ initialProduct, productId }: Produ
                 <button
                   type="button"
                   onClick={handleAddToCart}
-                  disabled={cartStatus === 'adding'}
-                  className={`flex-1 h-12 border-2 border-on-surface font-headline-md font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-[4px_4px_0px_0px_var(--color-on-surface)] active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_var(--color-on-surface)] transition-all ${
+                  disabled={cartStatus === 'adding' || isOutOfStock}
+                  className={`flex-1 h-12 border-2 border-on-surface font-headline-md font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-[4px_4px_0px_0px_var(--color-on-surface)] active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_var(--color-on-surface)] transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
                     cartStatus === 'added'
                       ? 'bg-green-600 text-white'
                       : 'bg-primary-container text-on-primary-container hover:bg-amber-500'
                   }`}
                 >
                   <Icon name={cartStatus === 'added' ? 'check_circle' : 'shopping_cart'} className="text-base" />
-                  {cartStatus === 'adding' ? 'Adding to Cart...' : cartStatus === 'added' ? 'Added to Cart!' : 'Add to Cart'}
+                  {isOutOfStock
+                    ? 'Out of Stock'
+                    : cartStatus === 'adding'
+                      ? 'Adding to Cart...'
+                      : cartStatus === 'added'
+                        ? 'Added to Cart!'
+                        : 'Add to Cart'}
                 </button>
 
                 {/* Wishlist Button */}

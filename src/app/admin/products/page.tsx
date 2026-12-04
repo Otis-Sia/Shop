@@ -88,9 +88,13 @@ export default function MerchantProducts() {
     
     setIsAnalyzing(true);
     try {
+      const token = await auth.currentUser?.getIdToken();
       const res = await fetch('/api/admin/products/ai-analyze', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           name: editForm.name,
           images: editForm.imageUrls || []
@@ -165,9 +169,13 @@ export default function MerchantProducts() {
     }
     setIsGeneratingFromDetails(true);
     try {
+      const token = await auth.currentUser?.getIdToken();
       const res = await fetch('/api/admin/products/ai-details', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({ 
           rawDetails: editForm.rawDetails,
           images: editForm.imageUrls || [],
@@ -2181,9 +2189,10 @@ export default function MerchantProducts() {
                     <button
                       type="button"
                       onClick={() => setSearchQuery("")}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-black text-secondary hover:text-on-surface"
+                      aria-label="Clear search"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-secondary hover:text-on-surface flex items-center justify-center"
                     >
-                      ✕
+                      <Icon name="close" className="text-sm" />
                     </button>
                   )}
                 </div>

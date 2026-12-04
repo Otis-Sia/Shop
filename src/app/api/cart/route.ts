@@ -1,19 +1,15 @@
 import { NextResponse } from 'next/server';
-import { verifyIdToken } from '@/lib/firebase-auth-edge';
 import { getServiceSupabase } from '@/lib/supabase/server';
+import { verifyRequestAuth } from '@/lib/server/auth';
+import { canAddToCartRole } from '@/lib/access';
 
 export const dynamic = 'force-dynamic';
 
+const MAX_CART_QUANTITY = 999;
+
 const getAuthenticatedUid = async (request: Request): Promise<string | null> => {
-  const authHeader = request.headers.get('Authorization');
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  try {
-    const token = authHeader.split('Bearer ')[1];
-    const decoded = await verifyIdToken(token);
-    return decoded.sub || null;
-  } catch {
-    return null;
-  }
+  const auth = await verifyRequestAuth(request);
+  return auth?.uid || null;
 };
 
 export async function GET(request: Request) {
@@ -38,11 +34,16 @@ export async function GET(request: Request) {
         products:product_id (
           id,
           name,
+          sku,
           price,
           sale_price,
+          sale_start_date,
+          sale_end_date,
           description,
           category,
           stock,
+          track_inventory,
+          allow_backorders,
           image_urls,
           tags,
           features,
@@ -51,10 +52,23 @@ export async function GET(request: Request) {
           sizes,
           discount,
           brand,
-
           merchant_id,
           allow_multiple_purchases,
-          has_variants
+          has_variants,
+          product_variants (
+            id,
+            product_id,
+            name,
+            sku,
+            size,
+            color,
+            price,
+            compare_at_price,
+            stock,
+            image_url,
+            images,
+            attributes
+          )
         )
       `)
       .eq('user_id', uid)
@@ -71,27 +85,51 @@ export async function GET(request: Request) {
         if (!product) {
           return null;
         }
-        const imageUrls = product.image_urls || [];
+        const imageUrls = Array.isArray(product.image_urls) ? product.image_urls : [];
+        const mappedVariants = (Array.isArray(product.product_variants) ? product.product_variants : []).map(
+          (v: any, idx: number) => ({
+            id: v.id,
+            productId: v.product_id,
+            name: v.name || [v.color, v.size].filter(Boolean).join(' / ') || `Variant ${idx + 1}`,
+            sku: v.sku || '',
+            size: v.size || '',
+            color: v.color || '',
+            attributes: v.attributes || [],
+            price: Number(v.price || 0),
+            compareAtPrice:
+              v.compare_at_price !== null && v.compare_at_price !== undefined
+                ? Number(v.compare_at_price)
+                : undefined,
+            stock: v.stock !== null && v.stock !== undefined ? Number(v.stock) : 0,
+            imageUrl: v.image_url || (Array.isArray(v.images) ? v.images[0] : '') || '',
+          })
+        );
+
         const formattedProduct = {
           id: isNaN(Number(product.id)) ? product.id : Number(product.id),
           name: product.name,
+          sku: product.sku || '',
           price: Number(product.price || 0),
           salePrice: product.sale_price ? Number(product.sale_price) : undefined,
+          saleStartDate: product.sale_start_date,
+          saleEndDate: product.sale_end_date,
           description: product.description,
           category: product.category,
           stock: product.stock !== null ? Number(product.stock) : 0,
-          image_url: imageUrls.length > 0 ? imageUrls[0] : (product.image_url || ''),
-          imageUrls: imageUrls,
+          trackInventory: product.track_inventory !== false,
+          allowBackorders: Boolean(product.allow_backorders),
+          image_url: imageUrls.length > 0 ? imageUrls[0] : '',
+          imageUrls,
           tags: product.tags || [],
           features: product.features || [],
           colors: product.colors || [],
           sizes: product.sizes || [],
-          discount: product.discount || 0,
+          discount: product.discount ? Number(product.discount) : 0,
           brand: product.brand || '',
-
           adminId: product.merchant_id || 'admin',
           allowMultiplePurchases: product.allow_multiple_purchases !== false,
-          hasVariants: product.has_variants || false
+          hasVariants: product.has_variants || mappedVariants.length > 0,
+          variants: mappedVariants,
         };
 
         return {
@@ -101,7 +139,7 @@ export async function GET(request: Request) {
           selectedColor: row.selected_color || undefined,
           selectedSize: row.selected_size || undefined,
           selectedVariantIndex: row.selected_variant_index !== null ? row.selected_variant_index : undefined,
-          Product: formattedProduct
+          Product: formattedProduct,
         };
       })
       .filter(Boolean);
@@ -120,15 +158,33 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body = await request.json();
     const supabase = getServiceSupabase();
+    const { data: userProfile } = await supabase
+      .from('users')
+      .select('role')
+      .eq('uid', uid)
+      .maybeSingle();
+
+    if (!canAddToCartRole(userProfile?.role)) {
+      return NextResponse.json(
+        { error: 'Admins and merchants cannot add products to cart.' },
+        { status: 403 }
+      );
+    }
+
+    const body = await request.json();
 
     // Check if body is batch sync
     if (body.syncItems && Array.isArray(body.syncItems)) {
       for (const item of body.syncItems) {
-        const colorPart = item.selectedColor ? `_${item.selectedColor.replace(/[^a-zA-Z0-9]/g, '')}` : '';
-        const sizePart = item.selectedSize ? `_${item.selectedSize.replace(/[^a-zA-Z0-9]/g, '')}` : '';
-        const variantPart = item.selectedVariantIndex !== undefined && item.selectedVariantIndex !== null ? `_v${item.selectedVariantIndex}` : '';
+        if (!item || !item.product_id) continue;
+        const itemQty = Math.min(MAX_CART_QUANTITY, Math.max(1, Math.floor(Number(item.quantity) || 1)));
+        const colorPart = item.selectedColor ? `_${String(item.selectedColor).replace(/[^a-zA-Z0-9]/g, '')}` : '';
+        const sizePart = item.selectedSize ? `_${String(item.selectedSize).replace(/[^a-zA-Z0-9]/g, '')}` : '';
+        const variantPart =
+          item.selectedVariantIndex !== undefined && item.selectedVariantIndex !== null
+            ? `_v${item.selectedVariantIndex}`
+            : '';
         const cartItemId = `${uid}_${item.product_id}${colorPart}${sizePart}${variantPart}`;
 
         const { data: existing } = await supabase
@@ -138,25 +194,28 @@ export async function POST(request: Request) {
           .maybeSingle();
 
         if (existing) {
-          await supabase
+          const { error: updErr } = await supabase
             .from('user_cart_items')
             .update({
-              quantity: existing.quantity + item.quantity
+              quantity: Math.min(MAX_CART_QUANTITY, existing.quantity + itemQty),
             })
             .eq('id', cartItemId);
+          if (updErr) console.error('Cart sync update warning:', updErr);
         } else {
-          await supabase
-            .from('user_cart_items')
-            .insert({
-              id: cartItemId,
-              user_id: uid,
-              product_id: item.product_id.toString(),
-              quantity: item.quantity,
-              selected_color: item.selectedColor || null,
-              selected_size: item.selectedSize || null,
-              selected_variant_index: item.selectedVariantIndex !== undefined ? item.selectedVariantIndex : null,
-              added_at: new Date().toISOString()
-            });
+          const { error: insErr } = await supabase.from('user_cart_items').insert({
+            id: cartItemId,
+            user_id: uid,
+            product_id: String(item.product_id),
+            quantity: itemQty,
+            selected_color: item.selectedColor || null,
+            selected_size: item.selectedSize || null,
+            selected_variant_index:
+              item.selectedVariantIndex !== undefined && item.selectedVariantIndex !== null
+                ? Number(item.selectedVariantIndex)
+                : null,
+            added_at: new Date().toISOString(),
+          });
+          if (insErr) console.error('Cart sync insert warning:', insErr);
         }
       }
       return NextResponse.json({ success: true, message: 'Cart synced successfully' });
@@ -167,9 +226,20 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Product ID is required' }, { status: 400 });
     }
 
-    const colorPart = selectedColor ? `_${selectedColor.replace(/[^a-zA-Z0-9]/g, '')}` : '';
-    const sizePart = selectedSize ? `_${selectedSize.replace(/[^a-zA-Z0-9]/g, '')}` : '';
-    const variantPart = selectedVariantIndex !== undefined && selectedVariantIndex !== null ? `_v${selectedVariantIndex}` : '';
+    const parsedQty = Number(quantity);
+    if (!Number.isInteger(parsedQty) || parsedQty < 1 || parsedQty > MAX_CART_QUANTITY) {
+      return NextResponse.json(
+        { error: `Quantity must be an integer between 1 and ${MAX_CART_QUANTITY}` },
+        { status: 400 }
+      );
+    }
+
+    const colorPart = selectedColor ? `_${String(selectedColor).replace(/[^a-zA-Z0-9]/g, '')}` : '';
+    const sizePart = selectedSize ? `_${String(selectedSize).replace(/[^a-zA-Z0-9]/g, '')}` : '';
+    const variantPart =
+      selectedVariantIndex !== undefined && selectedVariantIndex !== null
+        ? `_v${selectedVariantIndex}`
+        : '';
     const cartItemId = `${uid}_${productId}${colorPart}${sizePart}${variantPart}`;
 
     const { data: existing } = await supabase
@@ -182,23 +252,24 @@ export async function POST(request: Request) {
       const { error } = await supabase
         .from('user_cart_items')
         .update({
-          quantity: existing.quantity + Number(quantity)
+          quantity: Math.min(MAX_CART_QUANTITY, existing.quantity + parsedQty),
         })
         .eq('id', cartItemId);
       if (error) throw error;
     } else {
-      const { error } = await supabase
-        .from('user_cart_items')
-        .insert({
-          id: cartItemId,
-          user_id: uid,
-          product_id: productId.toString(),
-          quantity: Number(quantity),
-          selected_color: selectedColor || null,
-          selected_size: selectedSize || null,
-          selected_variant_index: selectedVariantIndex !== undefined ? selectedVariantIndex : null,
-          added_at: new Date().toISOString()
-        });
+      const { error } = await supabase.from('user_cart_items').insert({
+        id: cartItemId,
+        user_id: uid,
+        product_id: String(productId),
+        quantity: parsedQty,
+        selected_color: selectedColor || null,
+        selected_size: selectedSize || null,
+        selected_variant_index:
+          selectedVariantIndex !== undefined && selectedVariantIndex !== null
+            ? Number(selectedVariantIndex)
+            : null,
+        added_at: new Date().toISOString(),
+      });
       if (error) throw error;
     }
 
@@ -221,13 +292,21 @@ export async function PUT(request: Request) {
       return NextResponse.json({ error: 'Cart item ID and quantity are required' }, { status: 400 });
     }
 
+    const parsedQty = Number(quantity);
+    if (!Number.isInteger(parsedQty) || parsedQty > MAX_CART_QUANTITY) {
+      return NextResponse.json(
+        { error: `Quantity must be a valid integer up to ${MAX_CART_QUANTITY}` },
+        { status: 400 }
+      );
+    }
+
     const supabase = getServiceSupabase();
-    if (quantity <= 0) {
+    if (parsedQty <= 0) {
       await supabase.from('user_cart_items').delete().eq('id', id).eq('user_id', uid);
     } else {
       const { error } = await supabase
         .from('user_cart_items')
-        .update({ quantity: Number(quantity) })
+        .update({ quantity: parsedQty })
         .eq('id', id)
         .eq('user_id', uid);
       if (error) throw error;

@@ -1,4 +1,5 @@
 import { Product } from '@/lib/data/products-data';
+import { auth } from '@/lib/firebase';
 
 export type { Product };
 
@@ -17,6 +18,20 @@ export interface ProductFilters {
 const cache: Record<string, { data: Product[]; timestamp: number }> = {};
 const CACHE_TTL = 30000; // 30 seconds
 
+const getApiBaseUrl = (): string => {
+  if (typeof window !== 'undefined') {
+    return '';
+  }
+
+  const origin =
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    process.env.__NEXT_PRIVATE_ORIGIN ||
+    (process.env.NODE_ENV === 'development' ? 'http://localhost:3000' : 'https://juj4.cepine.com');
+
+  return origin.replace(/\/+$/, '');
+};
+
 export const getProducts = async (filters: ProductFilters = {}): Promise<Product[]> => {
   try {
     const params = new URLSearchParams();
@@ -29,7 +44,9 @@ export const getProducts = async (filters: ProductFilters = {}): Promise<Product
     if (filters.newArrivals) params.append('newArrivals', 'true');
     if (filters.includeUnapproved) params.append('includeUnapproved', 'true');
 
-    const cacheKey = params.toString() || 'all';
+    const query = params.toString();
+    const currentUid = typeof window !== 'undefined' ? auth.currentUser?.uid || '' : '';
+    const cacheKey = `${currentUid}:${query || 'all'}`;
     
     // Check client cache if running in browser
     if (typeof window !== 'undefined' && cache[cacheKey]) {
@@ -38,13 +55,20 @@ export const getProducts = async (filters: ProductFilters = {}): Promise<Product
       }
     }
 
-    // Construct absolute URL for server-side rendering
-    let baseUrl = '';
-    if (typeof window === 'undefined') {
-      baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
+    const headers: Record<string, string> = {};
+    if (typeof window !== 'undefined' && auth.currentUser) {
+      try {
+        const token = await auth.currentUser.getIdToken();
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+      } catch {
+        // Proceed unauthenticated if token unavailable
+      }
     }
 
-    const res = await fetch(`${baseUrl}/api/products?${params.toString()}`);
+    const baseUrl = getApiBaseUrl();
+    const url = `${baseUrl}/api/products${query ? `?${query}` : ''}`;
+
+    const res = await fetch(url, { headers });
     if (res.ok) {
       const data = await res.json();
       const products = (data.products || []) as Product[];
@@ -80,7 +104,17 @@ export const getAvailableTags = async (): Promise<string[]> => {
 };
 
 export const getProduct = async (id: number | string): Promise<Product> => {
-  const res = await fetch(`/api/products/${id}`);
+  const headers: Record<string, string> = {};
+  if (typeof window !== 'undefined' && auth.currentUser) {
+    try {
+      const token = await auth.currentUser.getIdToken();
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+    } catch {
+      // Proceed unauthenticated
+    }
+  }
+  const baseUrl = getApiBaseUrl();
+  const res = await fetch(`${baseUrl}/api/products/${encodeURIComponent(String(id))}`, { headers });
   if (res.ok) {
     const data = await res.json();
     if (data.product) return data.product as Product;

@@ -7,6 +7,7 @@ import { getCart, removeFromCart, updateCartItem, CartItem } from '@/lib/api/car
 import { useAuth } from '@/components/providers/AuthProvider';
 import Icon from '@/components/Icon';
 import { CURRENCY_CONFIG } from '@/lib/utils/currency';
+import { resolveEffectiveUnitPrice } from '@/lib/pricing/resolve-price';
 
 export default function CartPage() {
   const [items, setItems] = useState<CartItem[]>([]);
@@ -30,17 +31,26 @@ export default function CartPage() {
   const calculateTotal = (cartItems: CartItem[]) => {
     const t = cartItems.reduce((sum, item) => {
       if (!item.Product) return sum;
-      let price = parseFloat(String(item.Product.price || 0));
-      if (item.selectedVariantIndex !== undefined && item.selectedVariantIndex !== null && item.Product.variants && item.Product.variants[item.selectedVariantIndex]) {
-        const rawVariantPrice = item.Product.variants[item.selectedVariantIndex].price;
-        if (!(rawVariantPrice === '' || rawVariantPrice === null || rawVariantPrice === undefined || Number(rawVariantPrice) === 0)) {
-          const variantPrice = Number(rawVariantPrice);
-          price = Number.isFinite(variantPrice) ? variantPrice : price;
-        }
+      let variantPrice: number | undefined;
+      if (item.selectedVariantIndex !== undefined && item.selectedVariantIndex !== null && item.Product.variants?.[item.selectedVariantIndex]) {
+        variantPrice = item.Product.variants[item.selectedVariantIndex].price;
+      } else if (item.Product.variants && (item.selectedColor || item.selectedSize)) {
+        const match = item.Product.variants.find((v: any) => {
+          const matchSize = item.selectedSize ? v.size === item.selectedSize : true;
+          const matchColor = item.selectedColor ? v.color === item.selectedColor : true;
+          return matchSize && matchColor;
+        });
+        if (match) variantPrice = match.price;
       }
-      const discount = item.Product.discount || 0;
-      const finalPrice = discount > 0 ? price * (1 - discount / 100) : price;
-      return sum + finalPrice * item.quantity;
+      const { unitPrice } = resolveEffectiveUnitPrice({
+        price: item.Product.price,
+        salePrice: item.Product.salePrice,
+        saleStartDate: item.Product.saleStartDate,
+        saleEndDate: item.Product.saleEndDate,
+        discount: item.Product.discount,
+        variantPrice,
+      });
+      return sum + unitPrice * item.quantity;
     }, 0);
     setTotal(t);
   };
@@ -89,7 +99,7 @@ export default function CartPage() {
   };
 
   return (
-    <main className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow">
+    <div className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow w-full">
       <h1 className="font-headline-md text-3xl md:text-5xl font-black mb-10 uppercase tracking-tighter text-on-surface">
         Your Cart
       </h1>
@@ -100,7 +110,7 @@ export default function CartPage() {
           <h3 className="font-headline-md text-xl font-bold uppercase mb-2 text-error">Access Denied</h3>
           <p className="text-sm text-error mb-6 max-w-[300px]">Admins and Merchants cannot purchase items.</p>
           <Link 
-            href={userRole === 'admin' ? "/admin" : "/merchant"} 
+            href="/admin" 
             className="px-6 py-3 bg-error text-white font-bold text-xs uppercase tracking-wider border-2 border-error shadow-sm active:scale-95 transition-transform"
           >
             Return to Dashboard
@@ -140,31 +150,33 @@ export default function CartPage() {
               {items.map(item => {
                 const product = item.Product;
                 if (!product) return null;
-                let basePrice = parseFloat(String(product.price || 0));
                 let variantImageUrl = '';
-                if (product.hasVariants && product.variants) {
-                  let matchingVariant;
+                let matchingVariant: any = null;
+                if (product.variants && product.variants.length > 0) {
                   if (item.selectedVariantIndex !== undefined && item.selectedVariantIndex !== null) {
                     matchingVariant = product.variants[item.selectedVariantIndex];
-                  } else {
+                  } else if (item.selectedColor || item.selectedSize) {
                     matchingVariant = product.variants.find((v: any) => {
-                      const matchSize = v.size ? v.size === item.selectedSize : true;
-                      const matchColor = v.color ? v.color === item.selectedColor : true;
+                      const matchSize = item.selectedSize ? v.size === item.selectedSize : true;
+                      const matchColor = item.selectedColor ? v.color === item.selectedColor : true;
                       return matchSize && matchColor;
                     });
                   }
-                  
                   if (matchingVariant) {
-                    const rawVariantPrice = matchingVariant.price;
-                    if (!(rawVariantPrice === '' || rawVariantPrice === null || rawVariantPrice === undefined || Number(rawVariantPrice) === 0)) {
-                      const variantPrice = Number(rawVariantPrice);
-                      basePrice = Number.isFinite(variantPrice) ? variantPrice : basePrice;
-                    }
                     variantImageUrl = matchingVariant.imageUrl || '';
                   }
                 }
-                const discount = product.discount || 0;
-                const unitPrice = discount > 0 ? basePrice * (1 - discount / 100) : basePrice;
+                const priceInfo = resolveEffectiveUnitPrice({
+                  price: product.price,
+                  salePrice: product.salePrice,
+                  saleStartDate: product.saleStartDate,
+                  saleEndDate: product.saleEndDate,
+                  discount: product.discount,
+                  variantPrice: matchingVariant?.price,
+                });
+                const basePrice = priceInfo.originalPrice;
+                const unitPrice = priceInfo.unitPrice;
+                const hasDiscount = priceInfo.hasDiscount;
                 const itemTotal = unitPrice * item.quantity;
 
                 return (
@@ -205,7 +217,7 @@ export default function CartPage() {
                         {!item.selectedColor && !item.selectedSize && item.selectedVariantIndex !== undefined && item.selectedVariantIndex !== null && (
                           <div className="flex items-center gap-1.5 mt-1">
                             <span className="text-[10px] font-bold uppercase tracking-wider text-secondary">Variant:</span>
-                            <span className="text-xs font-bold px-2 py-0.5 border border-on-surface bg-surface-container-low">Custom</span>
+                            <span className="text-xs font-bold px-2 py-0.5 border border-on-surface bg-surface-container-low">{matchingVariant?.name || 'Selected Option'}</span>
                           </div>
                         )}
                         <button 
@@ -220,7 +232,7 @@ export default function CartPage() {
                     {/* Unit Price */}
                     <div className="hidden md:block col-span-1 md:col-span-2 text-center font-headline-md text-sm md:text-base font-extrabold">
                       {CURRENCY_CONFIG.symbol} {unitPrice.toFixed(2)}
-                      {discount > 0 && (
+                      {hasDiscount && (
                         <div className="text-xs text-secondary line-through font-normal">{CURRENCY_CONFIG.symbol} {basePrice.toFixed(2)}</div>
                       )}
                     </div>
@@ -290,6 +302,6 @@ export default function CartPage() {
           </div>
         </div>
       )}
-    </main>
+    </div>
   );
 }

@@ -12,6 +12,8 @@ import { trackAddToCart, trackAddToWishlist } from '@/lib/api/analytics';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { canAddToCartRole } from '@/lib/access';
 import { Product } from '@/lib/data/products-data';
+import { STORE_CONFIG } from '@/lib/config/store';
+import { resolveEffectiveUnitPrice } from '@/lib/pricing/resolve-price';
 import Icon from '@/components/Icon';
 import ProductRatingBadge from '@/components/shop/ProductRatingBadge';
 import './products.css';
@@ -82,7 +84,7 @@ function ProductsPageContent({ initialProducts = [] }: { initialProducts?: Produ
   const [selectedLevel, setSelectedLevel] = useState<'group' | 'node' | 'sub'>('group');
   const [mobileExpandedGroup, setMobileExpandedGroup] = useState<string | null>(null);
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(initialProducts.length === 0);
   const [keyword, setKeyword] = useState('');
   const [maxPrice, setMaxPrice] = useState('');
   const [wishlistedIds, setWishlistedIds] = useState<Set<number>>(new Set());
@@ -259,15 +261,11 @@ function ProductsPageContent({ initialProducts = [] }: { initialProducts?: Produ
 
   useEffect(() => {
     const fetchW = async () => {
-      if (firebaseUser) {
-        try {
-          const w = await getWishlist();
-          setWishlistedIds(new Set(w.map(p => p.id)));
-        } catch (err) {
-          console.error('Error fetching wishlist:', err);
-        }
-      } else {
-        setWishlistedIds(new Set());
+      try {
+        const w = await getWishlist();
+        setWishlistedIds(new Set(w.map(p => p.id)));
+      } catch (err) {
+        console.error('Error fetching wishlist:', err);
       }
     };
     fetchW();
@@ -345,7 +343,7 @@ function ProductsPageContent({ initialProducts = [] }: { initialProducts?: Produ
   };
 
   return (
-    <main className="max-w-[1440px] mx-auto px-6 md:px-16 py-12 flex-grow">
+    <div className="max-w-[1440px] mx-auto px-6 md:px-16 py-12 flex-grow w-full">
       
       {/* Page Header */}
       <header className="mb-12">
@@ -726,22 +724,28 @@ function ProductsPageContent({ initialProducts = [] }: { initialProducts?: Produ
                   default: return 0;
                 }
               }).map((product, idx) => {
-                const originalPrice = parseFloat(String(product.price));
-                const salePrice = product.salePrice ? parseFloat(String(product.salePrice)) : 0;
-                const hasDiscount = salePrice > 0 && salePrice < originalPrice;
-                const finalPrice = hasDiscount ? salePrice : originalPrice;
-                const exactSavings = hasDiscount ? originalPrice - salePrice : 0;
+                const priceInfo = resolveEffectiveUnitPrice({
+                  price: product.price,
+                  salePrice: product.salePrice,
+                  saleStartDate: product.saleStartDate,
+                  saleEndDate: product.saleEndDate,
+                  discount: product.discount,
+                });
+                const originalPrice = priceInfo.originalPrice;
+                const hasDiscount = priceInfo.hasDiscount;
+                const finalPrice = priceInfo.unitPrice;
+                const exactSavings = priceInfo.savings;
                 const isVerified = product.merchantStatus === 'approved' || product.merchantStatus === 'verified';
                 const sellerAgeTag = formatSellerAge(product.merchantCreatedAt);
 
                 return (
                   <article 
                     key={product.id} 
-                    className="product-card bg-surface border border-surface-dim rounded overflow-hidden flex flex-col group relative"
+                    className={`product-card bg-surface border border-surface-dim rounded overflow-hidden flex group relative ${viewMode === 'list' ? 'flex-col sm:flex-row' : 'flex-col'}`}
                   >
-                    <Link href={`/products/${product.id}`} className={`block relative bg-surface-container-low shrink-0 ${viewMode === 'list' ? 'sm:w-64 border-r border-surface-dim h-full' : 'h-48'}`}>
+                    <Link href={`/products/${product.id}`} className={`block relative bg-surface-container-low shrink-0 ${viewMode === 'list' ? 'sm:w-64 border-b sm:border-b-0 sm:border-r border-surface-dim h-48 sm:h-auto min-h-[192px]' : 'h-48'}`}>
                       <Image 
-                        src={product.image_url || 'https://via.placeholder.com/150'} 
+                        src={product.image_url || STORE_CONFIG.defaultFallbackImage} 
                         alt={product.name} 
                         fill
                         sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
@@ -838,19 +842,19 @@ function ProductsPageContent({ initialProducts = [] }: { initialProducts?: Produ
 
       </div>
 
-    </main>
+    </div>
   );
 }
 
 export default function ProductsClient({ initialProducts = [] }: { initialProducts?: Product[] }) {
   return (
     <Suspense fallback={
-      <main className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow flex flex-col items-center justify-center min-h-[500px]">
+      <div className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow flex flex-col items-center justify-center min-h-[500px]">
         <Icon name="sync" className="text-4xl animate-spin text-primary-container" />
         <p className="mt-4 font-bold text-sm tracking-widest text-secondary uppercase">
           Loading Catalog...
         </p>
-      </main>
+      </div>
     }>
       <ProductsPageContent initialProducts={initialProducts} />
     </Suspense>

@@ -7,8 +7,14 @@ const WISHLIST_STORAGE_KEY = 'shop_wishlist_local';
 // LOCAL STORAGE HELPERS
 const getLocalWishlist = (): string[] => {
   if (typeof window === 'undefined') return [];
-  const data = localStorage.getItem(WISHLIST_STORAGE_KEY);
-  return data ? JSON.parse(data) : [];
+  try {
+    const data = localStorage.getItem(WISHLIST_STORAGE_KEY);
+    if (!data) return [];
+    const parsed = JSON.parse(data);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
 };
 
 const saveLocalWishlist = (ids: string[]) => {

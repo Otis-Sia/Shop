@@ -1,25 +1,14 @@
 import { NextResponse } from "next/server";
 import { sendWhatsAppProduct } from "@/lib/api/meta";
 import { getServiceSupabase } from "@/lib/supabase/server";
-import { verifyIdToken } from "@/lib/firebase-auth-edge";
+import { requireRole } from "@/lib/server/auth";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
   try {
-    // 1. Verify Authentication
-    const authHeader = request.headers.get("Authorization");
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-    const token = authHeader.split("Bearer ")[1];
-    
-    try {
-      await verifyIdToken(token);
-    } catch (authError) {
-      console.error("Invalid token:", authError);
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const roleCheck = await requireRole(request, ["admin", "merchant"]);
+    if (roleCheck.error) return roleCheck.error;
 
     const body = await request.json();
     const { phoneNumber, productId, bodyText, footerText } = body;
@@ -31,7 +20,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // 2. Verify Product Exists in Supabase
+    // Verify Product Exists in Supabase
     const supabase = getServiceSupabase();
     const { data: product, error } = await supabase
       .from("products")
@@ -43,7 +32,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Product not found in database" }, { status: 404 });
     }
 
-    // 3. Send via WhatsApp
+    // Send via WhatsApp
     const result = await sendWhatsAppProduct({
       phoneNumber,
       sku: productId.toString(),

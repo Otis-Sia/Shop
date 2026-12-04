@@ -152,9 +152,9 @@ export default function Header() {
           <Link href="/products?filter=new-arrivals" className="text-on-surface font-semibold hover:text-primary-container transition-colors duration-200">
             New Arrivals
           </Link>
-          {user?.role === 'admin' && (
+          {(user?.role === 'admin' || user?.role === 'merchant') && (
             <Link href="/admin" className="text-primary-container font-extrabold hover:underline transition-all duration-200">
-              Admin Panel
+              {user.role === 'admin' ? 'Admin Panel' : 'Merchant Hub'}
             </Link>
           )}
         </div>
@@ -221,8 +221,10 @@ export default function Header() {
                   <div className="bg-surface border-2 border-on-surface shadow-[4px_4px_0px_0px_var(--color-on-surface)] flex flex-col py-2">
                     <button onClick={() => setIsProfileModalOpen(true)} className="px-4 py-2 text-left font-bold text-xs uppercase tracking-wider hover:bg-surface-container">Profile</button>
                     <Link href="/orders" className="px-4 py-2 text-left font-bold text-xs uppercase tracking-wider hover:bg-surface-container">My Orders</Link>
-                    {user?.role === 'admin' && (
-                      <Link href="/admin" className="px-4 py-2 text-left font-bold text-xs uppercase tracking-wider hover:bg-surface-container text-primary-container">Admin Panel</Link>
+                    {(user?.role === 'admin' || user?.role === 'merchant') && (
+                      <Link href="/admin" className="px-4 py-2 text-left font-bold text-xs uppercase tracking-wider hover:bg-surface-container text-primary-container">
+                        {user.role === 'admin' ? 'Admin Panel' : 'Merchant Hub'}
+                      </Link>
                     )}
                     <button onClick={handleLogout} className="px-4 py-2 text-left font-bold text-xs uppercase tracking-wider hover:bg-error-container text-error">Logout</button>
                   </div>
@@ -270,7 +272,7 @@ export default function Header() {
               <button onClick={() => { setIsProfileModalOpen(true); setIsMobileMenuOpen(false); }} className="text-left font-bold text-lg border-b-2 border-surface-container pb-2">Profile</button>
               <Link href="/orders" onClick={() => setIsMobileMenuOpen(false)} className="font-bold text-lg border-b-2 border-surface-container pb-2">My Orders</Link>
               {user?.role === 'merchant' && (
-                <Link href="/merchant" onClick={() => setIsMobileMenuOpen(false)} className="font-bold text-lg text-primary-container border-b-2 border-surface-container pb-2">Merchant Hub</Link>
+                <Link href="/admin" onClick={() => setIsMobileMenuOpen(false)} className="font-bold text-lg text-primary-container border-b-2 border-surface-container pb-2">Merchant Hub</Link>
               )}
               {user?.role === 'admin' && (
                 <Link href="/admin" onClick={() => setIsMobileMenuOpen(false)} className="font-bold text-lg text-primary-container border-b-2 border-surface-container pb-2">Admin Panel</Link>

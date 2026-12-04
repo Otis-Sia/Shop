@@ -1,29 +1,32 @@
 "use client";
 import { useToast } from '@/components/providers/ToastProvider';
-import React, { useEffect, useState } from "react";
-import { auth } from "@/lib/firebase";
-import { getMerchantOrders } from "@/lib/api/order";
+import React, { useCallback, useEffect, useState } from "react";
+import { useAuth } from "@/components/providers/AuthProvider";
 import { Order } from "@/types/schema";
 import { CURRENCY_CONFIG } from '@/lib/utils/currency';
 import { formatDate } from '@/lib/utils/date';
 
 export default function MerchantOrders() {
   const { showToast } = useToast();
+  const { firebaseUser, role, loading: authLoading } = useAuth();
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [paymentFilter, setPaymentFilter] = useState<'approved' | 'pending'>('approved');
 
-  const fetchOrders = async (pFilter = paymentFilter) => {
-    const user = auth.currentUser;
-    if (!user) return;
+  const fetchOrders = useCallback(async (pFilter: 'approved' | 'pending') => {
+    if (!firebaseUser) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
 
     try {
-      const token = await user.getIdToken();
-      const url = pFilter === 'pending' 
-        ? '/api/orders?filter=merchant&payment_status=pending' 
-        : '/api/orders?filter=merchant';
+      const token = await firebaseUser.getIdToken();
+      const scope = role === 'admin' ? 'all' : 'merchant';
+      const url = pFilter === 'pending'
+        ? `/api/orders?filter=${scope}&payment_status=pending`
+        : `/api/orders?filter=${scope}`;
       const res = await fetch(url, {
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -36,24 +39,17 @@ export default function MerchantOrders() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [firebaseUser, role]);
 
   useEffect(() => {
-    if (auth.currentUser) {
-      fetchOrders(paymentFilter);
-    } else {
-      const unsubscribe = auth.onAuthStateChanged((user) => {
-        if (user) fetchOrders(paymentFilter);
-      });
-      return () => unsubscribe();
-    }
-  }, [paymentFilter]);
+    if (authLoading) return;
+    fetchOrders(paymentFilter);
+  }, [authLoading, fetchOrders, paymentFilter]);
 
   const handleUpdateOrderStatus = async (orderId: string, newStatus: string) => {
     try {
-      const user = auth.currentUser;
-      if (!user) return;
-      const token = await user.getIdToken();
+      if (!firebaseUser) return;
+      const token = await firebaseUser.getIdToken();
 
       const res = await fetch('/api/orders', {
         method: 'PUT',
@@ -195,6 +191,7 @@ export default function MerchantOrders() {
                           className="text-[10px] px-2 py-1 font-black uppercase border-2 border-on-surface cursor-pointer outline-none bg-secondary-container text-on-surface"
                         >
                           <option value="pending">PENDING</option>
+                          <option value="paid">PAID</option>
                           <option value="processing">PROCESSING</option>
                           <option value="shipped">SHIPPED</option>
                           <option value="delivered">DELIVERED</option>
@@ -244,9 +241,9 @@ export default function MerchantOrders() {
                                         <div className="text-[10px] font-black text-secondary uppercase tracking-widest mt-1 space-y-0.5">
                                           {item.sku && <p className="font-mono text-on-surface">SKU: {item.sku}</p>}
                                           {item.supplierName && <p className="text-on-surface">Supplier: {item.supplierName}</p>}
-                                          <p>Variant name: {item.variantName || 'null'}</p>
-                                          <p>Size: {item.size || item.selectedSize || 'null'}</p>
-                                          <p>Color: {item.color || item.selectedColor || 'null'}</p>
+                                          {item.variantName && <p>Variant: {item.variantName}</p>}
+                                          {(item.size || item.selectedSize) && <p>Size: {item.size || item.selectedSize}</p>}
+                                          {(item.color || item.selectedColor) && <p>Color: {item.color || item.selectedColor}</p>}
                                         </div>
                                         <p className="text-xs text-secondary mt-1 font-bold">Qty: {item.quantity}</p>
                                       </div>
@@ -345,6 +342,7 @@ export default function MerchantOrders() {
                       className="text-[10px] px-2 py-1 font-black uppercase border-2 border-on-surface cursor-pointer outline-none bg-secondary-container text-on-surface"
                     >
                       <option value="pending">PENDING</option>
+                      <option value="paid">PAID</option>
                       <option value="processing">PROCESSING</option>
                       <option value="shipped">SHIPPED</option>
                       <option value="delivered">DELIVERED</option>
@@ -400,9 +398,9 @@ export default function MerchantOrders() {
                                 <div className="text-[9px] font-black text-secondary uppercase tracking-widest mt-1 space-y-0.5">
                                   {item.sku && <p className="font-mono text-on-surface">SKU: {item.sku}</p>}
                                   {item.supplierName && <p className="text-on-surface">Supplier: {item.supplierName}</p>}
-                                  <p>Variant: {item.variantName || 'null'}</p>
-                                  <p>Size: {item.size || item.selectedSize || 'null'}</p>
-                                  <p>Color: {item.color || item.selectedColor || 'null'}</p>
+                                  {item.variantName && <p>Variant: {item.variantName}</p>}
+                                  {(item.size || item.selectedSize) && <p>Size: {item.size || item.selectedSize}</p>}
+                                  {(item.color || item.selectedColor) && <p>Color: {item.color || item.selectedColor}</p>}
                                 </div>
                                 <p className="text-[10px] text-secondary mt-1 font-bold">Qty: {item.quantity}</p>
                               </div>

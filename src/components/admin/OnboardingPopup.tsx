@@ -57,7 +57,7 @@ export default function OnboardingPopup() {
           Welcome to your Merchant Dashboard! Before you can start adding products and accepting orders, you need to complete your store profile.
         </p>
         <Link 
-          href="/apply-merchant"
+          href="/admin/settings"
           className="inline-block w-full bg-primary-container text-on-surface py-4 font-black uppercase tracking-widest border-4 border-on-surface shadow-[4px_4px_0px_0px_var(--color-on-surface)] hover:translate-y-[2px] hover:translate-x-[2px] hover:shadow-[2px_2px_0px_0px_var(--color-on-surface)] transition-all"
         >
           Complete Profile

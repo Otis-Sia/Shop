@@ -36,7 +36,7 @@ export default function ForgotPasswordPage() {
   };
 
   return (
-    <main className="flex-grow flex items-center justify-center py-20 px-4 md:px-16 min-h-[calc(100vh-140px)]">
+    <div className="flex-grow flex items-center justify-center py-20 px-4 md:px-16 min-h-[calc(100vh-140px)]">
       <div className="w-full max-w-[520px] bg-surface border-2 border-on-background shadow-[4px_4px_0px_0px_var(--color-on-surface)]">
         {/* Header */}
         <div className="bg-on-background text-background p-8 md:p-10">
@@ -165,6 +165,6 @@ export default function ForgotPasswordPage() {
           )}
         </div>
       </div>
-    </main>
+    </div>
   );
 }

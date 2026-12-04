@@ -1,11 +1,20 @@
 import { NextResponse } from 'next/server';
 import { getServiceSupabase } from '@/lib/supabase/server';
 import { querySTKStatus } from '@/lib/api/daraja';
+import { requireAuth } from '@/lib/server/auth';
+import { deductStockForPaidOrders } from '@/lib/server/inventory';
 
 export const dynamic = 'force-dynamic';
 
+// Terminal Safaricom STK Push failure codes (user cancelled, timeout, wrong PIN, insufficient funds, etc.)
+const TERMINAL_FAILURE_CODES = new Set(['1', '1032', '1037', '2001', '1001', '1019', '1025']);
+
 export async function GET(request: Request) {
   try {
+    const authResult = await requireAuth(request);
+    if (authResult.error) return authResult.error;
+
+    const uid = authResult.auth.uid;
     const url = new URL(request.url);
     const checkoutId = url.searchParams.get('checkoutId');
     const checkoutRequestId = url.searchParams.get('checkoutRequestId');
@@ -19,7 +28,7 @@ export async function GET(request: Request) {
 
     const supabase = getServiceSupabase();
 
-    // 1. First check Supabase record
+    // 1. Lookup checkout record
     let query = supabase.from('checkouts').select('*');
     if (checkoutId) {
       query = query.eq('id', checkoutId);
@@ -33,6 +42,18 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Checkout not found' }, { status: 404 });
     }
 
+    // Verify ownership or admin role
+    if (checkout.user_id !== uid) {
+      const { data: profile } = await supabase
+        .from('users')
+        .select('role')
+        .eq('uid', uid)
+        .maybeSingle();
+      if (profile?.role !== 'admin') {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+    }
+
     // If already finalized via webhook callback, return immediate state
     if (checkout.payment_status === 'completed' || checkout.payment_status === 'failed') {
       return NextResponse.json({
@@ -42,16 +63,18 @@ export async function GET(request: Request) {
       });
     }
 
-    // 2. If still pending and we have a request ID, query Daraja directly
-    const targetReqId = checkoutRequestId || checkout.mpesa_request_id;
+    // 2. SECURITY: Always query Daraja using the server-stored checkout.mpesa_request_id
+    // Never allow a caller-supplied checkoutRequestId to override another checkout's request ID
+    const targetReqId = checkout.mpesa_request_id;
     if (targetReqId) {
       try {
         const queryRes = await querySTKStatus(targetReqId);
-
-        const resCode = queryRes.ResultCode !== undefined && queryRes.ResultCode !== null ? String(queryRes.ResultCode) : null;
+        const resCode =
+          queryRes.ResultCode !== undefined && queryRes.ResultCode !== null
+            ? String(queryRes.ResultCode)
+            : null;
 
         if (resCode === '0') {
-          // Transaction confirmed successful
           const timestamp = new Date().toISOString();
           await supabase
             .from('checkouts')
@@ -60,7 +83,8 @@ export async function GET(request: Request) {
               status: 'completed',
               updated_at: timestamp,
             })
-            .eq('id', checkout.id);
+            .eq('id', checkout.id)
+            .neq('payment_status', 'completed');
 
           const { data: updatedOrders } = await supabase
             .from('orders')
@@ -70,33 +94,11 @@ export async function GET(request: Request) {
               updated_at: timestamp,
             })
             .eq('checkout_id', checkout.id)
-            .select('items');
+            .neq('payment_status', 'completed')
+            .select('items, user_id');
 
           if (updatedOrders && updatedOrders.length > 0) {
-            for (const ord of updatedOrders) {
-              try {
-                const orderItems = typeof ord.items === 'string' ? JSON.parse(ord.items) : (ord.items || []);
-                for (const item of orderItems) {
-                  if (item.productId && item.quantity) {
-                    const { data: prod } = await supabase
-                      .from('products')
-                      .select('id, stock, track_inventory')
-                      .eq('id', item.productId.toString())
-                      .maybeSingle();
-
-                    if (prod && prod.track_inventory && prod.stock !== null && prod.stock !== undefined) {
-                      const newStock = Math.max(0, Number(prod.stock) - Number(item.quantity));
-                      await supabase
-                        .from('products')
-                        .update({ stock: newStock, updated_at: timestamp })
-                        .eq('id', prod.id);
-                    }
-                  }
-                }
-              } catch (stockErr) {
-                console.error('Failed to deduct stock in status query:', stockErr);
-              }
-            }
+            await deductStockForPaidOrders(updatedOrders, timestamp);
           }
 
           return NextResponse.json({
@@ -104,8 +106,7 @@ export async function GET(request: Request) {
             checkoutId: checkout.id,
             resultDesc: queryRes.ResultDesc,
           });
-        } else if (resCode && resCode !== '0') {
-          // Transaction explicitly failed or was cancelled
+        } else if (resCode && TERMINAL_FAILURE_CODES.has(resCode)) {
           const timestamp = new Date().toISOString();
           await supabase
             .from('checkouts')
@@ -114,7 +115,8 @@ export async function GET(request: Request) {
               status: 'failed',
               updated_at: timestamp,
             })
-            .eq('id', checkout.id);
+            .eq('id', checkout.id)
+            .neq('payment_status', 'completed');
 
           await supabase
             .from('orders')
@@ -123,7 +125,8 @@ export async function GET(request: Request) {
               status: 'cancelled',
               updated_at: timestamp,
             })
-            .eq('checkout_id', checkout.id);
+            .eq('checkout_id', checkout.id)
+            .neq('payment_status', 'completed');
 
           return NextResponse.json({
             status: 'failed',
@@ -132,7 +135,6 @@ export async function GET(request: Request) {
           });
         }
       } catch (err: any) {
-        // Query might fail if still processing or in sandbox timeout
         console.warn('Daraja query status probe:', err?.message);
       }
     }

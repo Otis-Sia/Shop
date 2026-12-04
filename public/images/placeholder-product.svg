@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400" viewBox="0 0 400 400" role="img" aria-label="No product image available">
+  <rect width="400" height="400" fill="#f3f3f3"/>
+  <rect x="24" y="24" width="352" height="352" fill="none" stroke="#1a1c1c" stroke-width="4" stroke-dasharray="10 8"/>
+  <g fill="none" stroke="#6b7280" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="128" y="128" width="144" height="112" rx="4"/>
+    <circle cx="168" cy="164" r="12"/>
+    <polyline points="272 216 226 172 152 240"/>
+  </g>
+  <text x="200" y="286" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="800" letter-spacing="3" fill="#4b5563">NO IMAGE</text>
+</svg>

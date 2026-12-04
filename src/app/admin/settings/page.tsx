@@ -80,7 +80,8 @@ export default function AdminSettings() {
         storeContactPhone: profile.contactPhone || "",
         logoUrl: profile.logoUrl || "",
         bannerUrl: profile.bannerUrl || "",
-        socialMediaLinks: profile.socialMediaLinks || {}
+        socialMediaLinks: profile.socialMediaLinks || {},
+        onboardingComplete: Boolean(profile.storeName?.trim()),
       });
       showToast("Business profile updated successfully!", 'success');
     } catch (error) {
@@ -112,7 +113,7 @@ export default function AdminSettings() {
                 name="storeName"
                 value={profile.storeName || ""} 
                 onChange={handleChange}
-                className="w-full h-12 px-4 border-2 border-on-surface focus:outline-none focus:ring-0 focus:border-primary-container font-medium"
+                className="w-full h-12 px-4 border-2 border-on-surface bg-surface text-on-surface focus:outline-none focus:ring-0 focus:border-primary-container font-medium"
                 placeholder="e.g. Acme Corporation"
               />
             </div>
@@ -124,7 +125,7 @@ export default function AdminSettings() {
                 value={profile.storeDescription || ""} 
                 onChange={handleChange}
                 rows={4}
-                className="w-full p-4 border-2 border-on-surface focus:outline-none focus:ring-0 focus:border-primary-container font-medium"
+                className="w-full p-4 border-2 border-on-surface bg-surface text-on-surface focus:outline-none focus:ring-0 focus:border-primary-container font-medium"
                 placeholder="Describe your store..."
               />
             </div>
@@ -136,7 +137,7 @@ export default function AdminSettings() {
                 name="contactEmail"
                 value={profile.contactEmail || ""} 
                 onChange={handleChange}
-                className="w-full h-12 px-4 border-2 border-on-surface focus:outline-none focus:ring-0 focus:border-primary-container font-medium"
+                className="w-full h-12 px-4 border-2 border-on-surface bg-surface text-on-surface focus:outline-none focus:ring-0 focus:border-primary-container font-medium"
                 placeholder="e.g. hello@store.com"
               />
             </div>
@@ -148,29 +149,29 @@ export default function AdminSettings() {
                 name="contactPhone"
                 value={profile.contactPhone || ""} 
                 onChange={handleChange}
-                className="w-full h-12 px-4 border-2 border-on-surface focus:outline-none focus:ring-0 focus:border-primary-container font-medium"
+                className="w-full h-12 px-4 border-2 border-on-surface bg-surface text-on-surface focus:outline-none focus:ring-0 focus:border-primary-container font-medium"
                 placeholder="e.g. +1 (555) 000-0000"
               />
             </div>
 
             <div className="space-y-2">
               <label className="font-bold text-sm uppercase tracking-wider block">Website URL</label>
-              <input type="url" name="website" value={profile.socialMediaLinks?.website || ""} onChange={handleChange} className="w-full h-12 px-4 border-2 border-on-surface focus:outline-none focus:ring-0 focus:border-primary-container font-medium" placeholder="https://www.mystore.com" />
+              <input type="url" name="website" value={profile.socialMediaLinks?.website || ""} onChange={handleChange} className="w-full h-12 px-4 border-2 border-on-surface bg-surface text-on-surface focus:outline-none focus:ring-0 focus:border-primary-container font-medium" placeholder="https://www.mystore.com" />
             </div>
 
             <div className="space-y-2">
               <label className="font-bold text-sm uppercase tracking-wider block">Instagram Profile</label>
-              <input type="text" name="instagram" value={profile.socialMediaLinks?.instagram || ""} onChange={handleChange} className="w-full h-12 px-4 border-2 border-on-surface focus:outline-none focus:ring-0 focus:border-primary-container font-medium" placeholder="@mystore" />
+              <input type="text" name="instagram" value={profile.socialMediaLinks?.instagram || ""} onChange={handleChange} className="w-full h-12 px-4 border-2 border-on-surface bg-surface text-on-surface focus:outline-none focus:ring-0 focus:border-primary-container font-medium" placeholder="@mystore" />
             </div>
 
             <div className="space-y-2">
               <label className="font-bold text-sm uppercase tracking-wider block">Twitter Profile</label>
-              <input type="text" name="twitter" value={profile.socialMediaLinks?.twitter || ""} onChange={handleChange} className="w-full h-12 px-4 border-2 border-on-surface focus:outline-none focus:ring-0 focus:border-primary-container font-medium" placeholder="@mystore" />
+              <input type="text" name="twitter" value={profile.socialMediaLinks?.twitter || ""} onChange={handleChange} className="w-full h-12 px-4 border-2 border-on-surface bg-surface text-on-surface focus:outline-none focus:ring-0 focus:border-primary-container font-medium" placeholder="@mystore" />
             </div>
 
             <div className="space-y-2">
               <label className="font-bold text-sm uppercase tracking-wider block">Facebook Page</label>
-              <input type="text" name="facebook" value={profile.socialMediaLinks?.facebook || ""} onChange={handleChange} className="w-full h-12 px-4 border-2 border-on-surface focus:outline-none focus:ring-0 focus:border-primary-container font-medium" placeholder="facebook.com/mystore" />
+              <input type="text" name="facebook" value={profile.socialMediaLinks?.facebook || ""} onChange={handleChange} className="w-full h-12 px-4 border-2 border-on-surface bg-surface text-on-surface focus:outline-none focus:ring-0 focus:border-primary-container font-medium" placeholder="facebook.com/mystore" />
             </div>
 
             <div className="md:col-span-2 grid md:grid-cols-2 gap-8 mt-4">
@@ -178,7 +179,7 @@ export default function AdminSettings() {
                 <S3Uploader label="Upload Logo" onUploadSuccess={(url) => setProfile(prev => ({ ...prev, logoUrl: url }))} />
                 {profile.logoUrl && (
                   <div className="mt-2">
-                    <p className="text-sm font-bold text-primary-container">Logo Uploaded ✓</p>
+                    <p className="text-sm font-bold text-primary-container">Logo Uploaded</p>
                     <img src={profile.logoUrl} alt="Store Logo" className="w-16 h-16 object-cover border-2 border-on-surface mt-2" />
                   </div>
                 )}
@@ -187,7 +188,7 @@ export default function AdminSettings() {
                 <S3Uploader label="Upload Banner" onUploadSuccess={(url) => setProfile(prev => ({ ...prev, bannerUrl: url }))} />
                 {profile.bannerUrl && (
                   <div className="mt-2">
-                    <p className="text-sm font-bold text-primary-container">Banner Uploaded ✓</p>
+                    <p className="text-sm font-bold text-primary-container">Banner Uploaded</p>
                     <img src={profile.bannerUrl} alt="Store Banner" className="w-full h-24 object-cover border-2 border-on-surface mt-2" />
                   </div>
                 )}

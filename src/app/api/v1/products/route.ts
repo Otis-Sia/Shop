@@ -2,26 +2,36 @@ import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { createProductSchema } from "@/lib/products/validator";
 import { ProductService, SupabaseProductRepository, DuplicateSkuError, SlugCollisionError } from "@/lib/products/service";
-// Depending on auth, uncomment or adapt this:
-// import { verifyIdToken } from "@/lib/firebase-auth-edge";
+import { requireRole, verifyRequestAuth } from "@/lib/server/auth";
+import { getServiceSupabase } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
+function sanitizePublicV1Product(product: any) {
+  const pricing = product.pricing ? { ...product.pricing } : undefined;
+  if (pricing) delete pricing.costPrice;
+  const variants = Array.isArray(product.variants)
+    ? product.variants.map((v: any) => {
+        const { costPrice: _cp, ...rest } = v;
+        return rest;
+      })
+    : [];
+  const { supplierName: _sup, ...rest } = product;
+  return { ...rest, pricing, variants };
+}
+
 export async function POST(req: Request) {
   try {
-    // 1. (Optional) Validate auth and inject merchant ID here
-    // const authHeader = req.headers.get("Authorization");
-    // const token = authHeader?.split("Bearer ")[1];
-    // if (!token) return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    // const user = await verifyIdToken(token);
-    // const merchantId = user.uid;
+    const roleCheck = await requireRole(req, ["admin", "merchant"]);
+    if (roleCheck.error) return roleCheck.error;
 
+    const { uid, isAdmin } = roleCheck.auth;
     const body = await req.json();
 
-    if (!body.merchantId) {
-      body.merchantId = "admin";
-    }
-    if (!body.sku || !body.sku.trim()) {
+    // Derive authoritative merchantId from verified token (admins may override if explicitly provided)
+    body.merchantId = isAdmin && body.merchantId ? String(body.merchantId) : uid;
+
+    if (!body.sku || !String(body.sku).trim()) {
       body.sku = `SKU-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
     }
     if (!body.pricing) {
@@ -83,20 +93,13 @@ export async function POST(req: Request) {
       });
     }
 
-    // 2. Parse and validate
     const parsed = createProductSchema.parse(body);
 
-    // 3. Delegate to service
     const repo = new SupabaseProductRepository();
     const service = new ProductService(repo);
-    
     const product = await service.createProduct(parsed);
 
-    return NextResponse.json({
-      success: true,
-      data: product,
-    }, { status: 201 });
-
+    return NextResponse.json({ success: true, data: product }, { status: 201 });
   } catch (err) {
     if (err instanceof ZodError) {
       return NextResponse.json({
@@ -122,7 +125,6 @@ export async function POST(req: Request) {
       success: false,
       error: "InternalServerError",
       message: err instanceof Error ? err.message : "Something went wrong while creating the product",
-      stack: err instanceof Error ? err.stack : undefined
     }, { status: 500 });
   }
 }
@@ -131,13 +133,28 @@ export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     const merchantId = url.searchParams.get("merchantId");
-    
-    // Auth validation...
-    
+
+    let isPrivileged = false;
+    const auth = await verifyRequestAuth(request);
+    if (auth) {
+      const supabase = getServiceSupabase();
+      const { data: profile } = await supabase
+        .from("users")
+        .select("role")
+        .eq("uid", auth.uid)
+        .maybeSingle();
+      isPrivileged = profile?.role === "admin" || profile?.role === "merchant";
+    }
+
     const repo = new SupabaseProductRepository();
     const service = new ProductService(repo);
-    
-    const products = await service.getProducts(merchantId || undefined);
+    let products = await service.getProducts(merchantId || undefined);
+
+    if (!isPrivileged) {
+      products = products
+        .filter((p) => p.status !== "archived")
+        .map(sanitizePublicV1Product);
+    }
 
     return NextResponse.json({ success: true, data: products });
   } catch (err) {

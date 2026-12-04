@@ -162,7 +162,6 @@ export const loginWithGoogle = async () => {
 export const logout = async () => {
   try {
     await signOut(auth);
-    window.location.href = '/';
   } catch (error: any) {
     console.error('Logout error:', error);
   }
@@ -285,7 +284,6 @@ export const checkEmailExists = async (email: string): Promise<boolean> => {
     if (contentType && contentType.indexOf("application/json") !== -1) {
       data = await response.json();
     } else {
-      const text = await response.text();
       throw new Error('Something went wrong. Please try again later.');
     }
 

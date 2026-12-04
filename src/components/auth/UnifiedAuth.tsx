@@ -1,20 +1,54 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, Suspense } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { login, register, loginWithGoogle, checkEmailExists, subscribeToAuthChanges, getUserProfile } from '@/lib/api/auth';
 import { syncLocalCartToFirestore } from '@/lib/api/cart';
+import { syncLocalWishlistToFirestore } from '@/lib/api/wishlist';
 import Icon from '@/components/Icon';
 
 interface UnifiedAuthProps {
   initialTab?: 'login' | 'signup';
 }
 
-export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) {
+function getSafeRedirect(raw: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+  return trimmed;
+}
+
+function GoogleLogoSvg() {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" className="w-5 h-5 shrink-0">
+      <path
+        fill="#4285F4"
+        d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+      />
+    </svg>
+  );
+}
+
+function UnifiedAuthContent({ initialTab = 'login' }: UnifiedAuthProps) {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const safeRedirect = getSafeRedirect(searchParams.get('redirect'));
+
   const [step, setStep] = useState<'email' | 'login' | 'signup'>('email');
-  
+
   // Fields
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -27,6 +61,23 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const navigatePostAuth = (userRole: string) => {
+    if (safeRedirect) {
+      if (safeRedirect.startsWith('/admin') && userRole !== 'admin' && userRole !== 'merchant') {
+        router.push('/products');
+      } else {
+        router.push(safeRedirect);
+      }
+      return;
+    }
+
+    if (userRole === 'admin' || userRole === 'merchant') {
+      router.push('/admin');
+    } else {
+      router.push('/products');
+    }
+  };
+
   useEffect(() => {
     const unsubscribe = subscribeToAuthChanges(async (firebaseUser) => {
       if (firebaseUser) {
@@ -34,19 +85,25 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
           const profile = await getUserProfile(firebaseUser.uid);
           if (profile) {
             const userRole = profile.role || 'customer';
-            if (userRole === 'admin' || userRole === 'merchant') {
+            if (safeRedirect) {
+              if (safeRedirect.startsWith('/admin') && userRole !== 'admin' && userRole !== 'merchant') {
+                router.push('/products');
+              } else {
+                router.push(safeRedirect);
+              }
+            } else if (userRole === 'admin' || userRole === 'merchant') {
               router.push('/admin');
             } else {
               router.push('/products');
             }
           }
-        } catch (error) {
-          console.error("Error fetching profile for redirect", error);
+        } catch (err) {
+          console.error('Error fetching profile for redirect', err);
         }
       }
     });
     return () => unsubscribe();
-  }, []);
+  }, [router, safeRedirect]);
 
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -73,14 +130,13 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
     setSubmitting(true);
     try {
       const user = await login({ email, password });
-      await syncLocalCartToFirestore(user.uid);
-      
+      await Promise.all([
+        syncLocalCartToFirestore(user.uid),
+        syncLocalWishlistToFirestore(user.uid),
+      ]);
+
       const userRole = (user as any).role || 'customer';
-      if (userRole === 'admin' || userRole === 'merchant') {
-        router.push('/admin');
-      } else {
-        router.push('/products');
-      }
+      navigatePostAuth(userRole);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'An error occurred during sign in.');
     } finally {
@@ -98,17 +154,16 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
         password,
         first_name: firstName,
         last_name: lastName,
-        phone: phone,
-        role: 'customer'
+        phone,
+        role: 'customer',
       });
-      await syncLocalCartToFirestore(user.uid);
-      
+      await Promise.all([
+        syncLocalCartToFirestore(user.uid),
+        syncLocalWishlistToFirestore(user.uid),
+      ]);
+
       const userRole = (user as any).role || 'customer';
-      if (userRole === 'admin' || userRole === 'merchant') {
-        router.push('/admin');
-      } else {
-        router.push('/products');
-      }
+      navigatePostAuth(userRole);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'An error occurred during registration.');
     } finally {
@@ -117,36 +172,33 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
   };
 
   return (
-    <main className="flex-grow flex items-center justify-center py-20 px-4 md:px-16 min-h-[calc(100vh-140px)]">
+    <div className="flex-grow flex items-center justify-center py-20 px-4 md:px-16 min-h-[calc(100vh-140px)]">
       <div className="w-full max-w-[1100px] grid grid-cols-1 lg:grid-cols-2 gap-0 border-2 border-on-background overflow-hidden bg-surface">
-        
-        {/* Left Side: Premium Brand Information Panel */}
-        <div className="order-2 lg:order-1 relative bg-on-background text-surface flex flex-col justify-center p-12 lg:p-16 space-y-6 min-h-[400px]">
-          <div className="absolute inset-0 opacity-20">
-            <img 
-              alt="Cinematic, high-contrast action shot of a professional athlete" 
-              className="w-full h-full object-contain mix-blend-multiply" 
-              src="https://lh3.googleusercontent.com/aida-public/AB6AXuDaOgHlt0Cg_WYRrCQpaY2sqn2VTje6_8X0JjvFZuLmWeBdQ48eiFBQFM5c8dCt1MR5Iy_7xMuEzhlKIn4WVT-rGnzXRY9fKDGcQmzpurc3fN9kHBGuOCARP2mWiqnGHDoIvBukvH73njMt2Rhc6V3ZPo1TCwR-Pvs7_rBuC4Ort0AjXGG6w6yS7wDRfR3PFR6IWuGVuXt5PzNNZiUFIU_G38nWzBj0euxmIH3nfAme8hBxz4Jw51A-gbk0cRCTeNTwsVrjRZcqvUo3"
-            />
+        {/* Left Side: Brand Information Panel */}
+        <div className="order-2 lg:order-1 relative bg-[#1a1c1c] text-white flex flex-col justify-center p-12 lg:p-16 space-y-6 min-h-[400px] overflow-hidden">
+          <div className="absolute inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
+            <div className="absolute top-[10%] left-[8%] w-28 h-28 border-2 border-primary-container/25 rotate-45" />
+            <div className="absolute bottom-[12%] right-[10%] w-40 h-40 border-2 border-white/10 rotate-12" />
+            <div className="absolute top-[48%] right-[22%] w-16 h-16 bg-primary-container/10 rotate-45" />
           </div>
           <div className="relative z-10">
             <span className="inline-block bg-primary-container text-on-primary-container font-extrabold text-[10px] md:text-xs px-2 py-1 md:px-3 md:py-1 mb-4 uppercase tracking-widest">
-              Join Us
+              {initialTab === 'signup' ? 'Create Account' : 'Join Us'}
             </span>
             <h1 className="font-headline-md text-2xl md:text-4xl font-black mb-4 md:mb-6 leading-tight uppercase tracking-tight text-white">
               Member Access Only.
             </h1>
-            <p className="font-body-md text-xs md:text-base text-surface-container max-w-[400px] mb-6 md:mb-8 leading-relaxed text-gray-300">
+            <p className="font-body-md text-xs md:text-base max-w-[400px] mb-6 md:mb-8 leading-relaxed text-gray-300">
               Unlock high-velocity retail experiences, priority shipping, and exclusive product drops. The journey to excellence starts here.
             </p>
             <div className="flex flex-col gap-4">
               <div className="flex items-center gap-3">
                 <Icon name="bolt" className="text-primary-container text-2xl" />
-                <span className="font-bold text-sm tracking-wide">Instant Checkout</span>
+                <span className="font-bold text-sm tracking-wide">Instant M-Pesa Checkout</span>
               </div>
               <div className="flex items-center gap-3">
                 <Icon name="local_shipping" className="text-primary-container text-2xl" />
-                <span className="font-bold text-sm tracking-wide">Free Express Delivery</span>
+                <span className="font-bold text-sm tracking-wide">Fast Nationwide Delivery</span>
               </div>
               <div className="flex items-center gap-3">
                 <Icon name="loyalty" className="text-primary-container text-2xl" />
@@ -162,8 +214,12 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
           <div className="mb-8">
             {step === 'email' && (
               <>
-                <h2 className="font-headline-md text-xl md:text-2xl font-black uppercase text-on-background mb-2">Welcome</h2>
-                <p className="text-secondary text-xs md:text-sm">Enter your email to sign in or create an account.</p>
+                <h2 className="font-headline-md text-xl md:text-2xl font-black uppercase text-on-background mb-2">
+                  {initialTab === 'signup' ? 'Get Started' : 'Welcome'}
+                </h2>
+                <p className="text-secondary text-xs md:text-sm">
+                  Enter your email to sign in or create an account.
+                </p>
               </>
             )}
             {step === 'login' && (
@@ -202,10 +258,10 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
                 <label className="font-bold text-xs tracking-wider block text-on-background uppercase" htmlFor="email">
                   Email Address
                 </label>
-                <input 
-                  className="w-full h-14 px-4 border border-on-background rounded-none font-medium transition-all bg-surface text-on-surface" 
-                  id="email" 
-                  placeholder="name@domain.com" 
+                <input
+                  className="w-full h-14 px-4 border border-on-background rounded-none font-medium transition-all bg-surface text-on-surface"
+                  id="email"
+                  placeholder="name@domain.com"
                   type="email"
                   required
                   value={email}
@@ -214,8 +270,8 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
                 />
               </div>
 
-              <button 
-                className="w-full h-14 bg-on-background text-background font-headline-md font-bold uppercase tracking-wider text-sm transition-all active:scale-[0.98] border-b-4 border-primary-container flex items-center justify-center hover:bg-neutral-800" 
+              <button
+                className="w-full h-14 bg-on-background text-background font-headline-md font-bold uppercase tracking-wider text-sm transition-all active:scale-[0.98] border-b-4 border-primary-container flex items-center justify-center hover:bg-neutral-800"
                 type="submit"
                 disabled={submitting}
               >
@@ -233,35 +289,29 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
                 </div>
               </div>
 
-              <button 
+              <button
                 type="button"
+                disabled={submitting}
                 onClick={async () => {
                   try {
                     setError('');
                     setSubmitting(true);
                     const user = await loginWithGoogle();
-                    await syncLocalCartToFirestore(user.uid);
-                    
+                    await Promise.all([
+                      syncLocalCartToFirestore(user.uid),
+                      syncLocalWishlistToFirestore(user.uid),
+                    ]);
+
                     const userRole = (user as any).role || 'customer';
-                    if (userRole === 'admin') {
-                      window.location.href = '/admin';
-                    } else if (userRole === 'merchant') {
-                      window.location.href = '/merchant';
-                    } else {
-                      window.location.href = '/products';
-                    }
+                    navigatePostAuth(userRole);
                   } catch (err: any) {
                     setError(err instanceof Error ? err.message : 'Google sign-in failed. Please try again.');
                     setSubmitting(false);
                   }
                 }}
-                className="w-full h-14 border-2 border-on-background flex items-center justify-center gap-2 font-bold text-xs uppercase tracking-wider hover:bg-surface-container-low transition-colors"
+                className="w-full h-14 border-2 border-on-background flex items-center justify-center gap-2 font-bold text-xs uppercase tracking-wider hover:bg-surface-container-low transition-colors disabled:opacity-50"
               >
-                <img 
-                  alt="Google Logo" 
-                  className="w-5 h-5" 
-                  src="https://lh3.googleusercontent.com/aida-public/AB6AXuAHqgSvWFI7jZB6h0SWvxr8akP6MOaQzMARZ79KLaV_2CiWI5gn_wgZiMmF7sPTzh6DkfczLydnpb6cvj38yqnAKRX9-IXSQr-IjetlAHyDwAn_BXoGkkhWml3TAJL3AxLl8NOuOhYr5csuutNYeIYoHf9g0ZtWNgHQMQ0f7kw3FA4eQvN764uB7buCycIS1dduhvYEuK9R4_YP-j_gzJmtn9D4B9bNGChKuyYYQHqBfGkT-DLecOc0Ao754UtcKkCQmOPRuZXexlvC"
-                /> 
+                <GoogleLogoSvg />
                 Google
               </button>
             </form>
@@ -275,14 +325,14 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
                   <label className="font-bold text-xs tracking-wider block text-on-background uppercase" htmlFor="login-pass">
                     Password
                   </label>
-                  <a className="text-xs font-bold text-secondary hover:text-primary-container underline uppercase tracking-wider" href="/forgot-password">
+                  <Link className="text-xs font-bold text-secondary hover:text-primary-container underline uppercase tracking-wider" href="/forgot-password">
                     Forgot?
-                  </a>
+                  </Link>
                 </div>
-                <input 
-                  className="w-full h-14 px-4 border border-on-background rounded-none font-medium transition-all bg-surface text-on-surface" 
-                  id="login-pass" 
-                  placeholder="••••••••" 
+                <input
+                  className="w-full h-14 px-4 border border-on-background rounded-none font-medium transition-all bg-surface text-on-surface"
+                  id="login-pass"
+                  placeholder="••••••••"
                   type="password"
                   required
                   value={password}
@@ -293,9 +343,9 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
               </div>
 
               <div className="flex items-center gap-3 py-1">
-                <input 
-                  className="w-5 h-5 border-2 border-on-background text-on-background focus:ring-0 rounded-none cursor-pointer accent-on-background" 
-                  id="remember" 
+                <input
+                  className="w-5 h-5 border-2 border-on-background text-on-background focus:ring-0 rounded-none cursor-pointer accent-on-background"
+                  id="remember"
                   type="checkbox"
                   checked={rememberMe}
                   onChange={(e) => setRememberMe(e.target.checked)}
@@ -305,8 +355,8 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
                 </label>
               </div>
 
-              <button 
-                className="w-full h-14 bg-primary-container text-on-primary-container font-headline-md font-bold uppercase tracking-wider text-sm transition-all active:scale-[0.98] border-b-4 border-on-background flex items-center justify-center hover:bg-amber-500" 
+              <button
+                className="w-full h-14 bg-primary-container text-on-primary-container font-headline-md font-bold uppercase tracking-wider text-sm transition-all active:scale-[0.98] border-b-4 border-on-background flex items-center justify-center hover:bg-amber-500"
                 type="submit"
                 disabled={submitting}
               >
@@ -323,9 +373,9 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
                   <label className="font-bold text-xs tracking-wider block text-on-background uppercase" htmlFor="first-name">
                     First Name
                   </label>
-                  <input 
-                    className="w-full h-14 px-4 border border-on-background rounded-none font-medium transition-all bg-surface text-on-surface" 
-                    id="first-name" 
+                  <input
+                    className="w-full h-14 px-4 border border-on-background rounded-none font-medium transition-all bg-surface text-on-surface"
+                    id="first-name"
                     type="text"
                     required
                     value={firstName}
@@ -338,9 +388,9 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
                   <label className="font-bold text-xs tracking-wider block text-on-background uppercase" htmlFor="last-name">
                     Last Name
                   </label>
-                  <input 
-                    className="w-full h-14 px-4 border border-on-background rounded-none font-medium transition-all bg-surface text-on-surface" 
-                    id="last-name" 
+                  <input
+                    className="w-full h-14 px-4 border border-on-background rounded-none font-medium transition-all bg-surface text-on-surface"
+                    id="last-name"
                     type="text"
                     required
                     value={lastName}
@@ -354,10 +404,10 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
                 <label className="font-bold text-xs tracking-wider block text-on-background uppercase" htmlFor="phone">
                   Phone Number
                 </label>
-                <input 
-                  className="w-full h-14 px-4 border border-on-background rounded-none font-medium transition-all bg-surface text-on-surface" 
-                  id="phone" 
-                  placeholder="e.g. +254 700 000 000" 
+                <input
+                  className="w-full h-14 px-4 border border-on-background rounded-none font-medium transition-all bg-surface text-on-surface"
+                  id="phone"
+                  placeholder="e.g. +254 700 000 000"
                   type="tel"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
@@ -369,11 +419,12 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
                 <label className="font-bold text-xs tracking-wider block text-on-background uppercase" htmlFor="signup-pass">
                   Create Password
                 </label>
-                <input 
-                  className="w-full h-14 px-4 border border-on-background rounded-none font-medium transition-all bg-surface text-on-surface" 
-                  id="signup-pass" 
-                  placeholder="Min. 8 characters" 
+                <input
+                  className="w-full h-14 px-4 border border-on-background rounded-none font-medium transition-all bg-surface text-on-surface"
+                  id="signup-pass"
+                  placeholder="Min. 8 characters"
                   type="password"
+                  minLength={6}
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -385,8 +436,8 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
                 By creating an account, you agree to our <Link className="underline font-bold text-on-background hover:text-primary-container" href="/terms">Terms of Service</Link> and <Link className="underline font-bold text-on-background hover:text-primary-container" href="/privacy">Privacy Policy</Link>.
               </p>
 
-              <button 
-                className="w-full h-14 bg-on-background text-background font-headline-md font-bold uppercase tracking-wider text-sm transition-all active:scale-[0.98] border-b-4 border-primary-container flex items-center justify-center hover:bg-neutral-800" 
+              <button
+                className="w-full h-14 bg-on-background text-background font-headline-md font-bold uppercase tracking-wider text-sm transition-all active:scale-[0.98] border-b-4 border-primary-container flex items-center justify-center hover:bg-neutral-800"
                 type="submit"
                 disabled={submitting}
               >
@@ -394,10 +445,22 @@ export default function UnifiedAuth({ initialTab = 'login' }: UnifiedAuthProps) 
               </button>
             </form>
           )}
-
         </div>
       </div>
-    </main>
+    </div>
   );
 }
 
+export default function UnifiedAuth(props: UnifiedAuthProps) {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex-grow flex items-center justify-center py-20 min-h-[calc(100vh-140px)]">
+          <Icon name="sync" className="text-4xl animate-spin text-primary-container" />
+        </div>
+      }
+    >
+      <UnifiedAuthContent {...props} />
+    </Suspense>
+  );
+}

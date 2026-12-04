@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useState } from "react";
-import { CreateProductInput, ProductSEO } from "@/lib/products/types";
+import { CreateProductInput } from "@/lib/products/types";
 import { useToast } from "@/components/providers/ToastProvider";
+import { auth } from "@/lib/firebase";
 
 interface ProductAIAssistantProps {
   currentData: Partial<CreateProductInput>;
@@ -39,9 +40,13 @@ export function ProductAIAssistant({ currentData, onApply }: ProductAIAssistantP
     
     setIsGeneratingDetails(true);
     try {
+      const token = await auth.currentUser?.getIdToken();
       const res = await fetch("/api/admin/products/ai-details", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({ 
           rawDetails, 
           images: currentData.media?.map(m => m.url) || [], 
@@ -172,7 +177,7 @@ export function ProductAIAssistant({ currentData, onApply }: ProductAIAssistantP
               .map((s) => s.replace(/[^a-zA-Z0-9]/g, '').toUpperCase())
               .filter(Boolean);
             const suffix = attrTokens.length > 0 ? attrTokens.join('-') : `${idx + 1}`;
-            let candidateSku = (v.sku && typeof v.sku === 'string' && v.sku.trim())
+            const candidateSku = (v.sku && typeof v.sku === 'string' && v.sku.trim())
               ? v.sku.trim()
               : `${baseSku}-${suffix}`;
 
@@ -236,10 +241,14 @@ export function ProductAIAssistant({ currentData, onApply }: ProductAIAssistantP
     try {
       const brandPart = (currentData.brand && currentData.brand !== "Generic") ? `${currentData.brand} ` : "";
       const searchQuery = `${brandPart}${query}`.slice(0, 120);
+      const token = await auth.currentUser?.getIdToken();
 
       const res = await fetch("/api/admin/products/search-images", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({ query: searchQuery, count: 6 }),
       });
 

@@ -1,8 +1,7 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
-import { auth } from "@/lib/firebase";
-import { getUserProfile } from "@/lib/api/auth";
+import { useCallback, useEffect, useState, useMemo } from "react";
+import { useAuth } from "@/components/providers/AuthProvider";
 import { getProducts, Product } from "@/lib/api/products";
 import { POPULARITY_WEIGHTS } from "@/lib/analytics/popularity";
 import Link from "next/link";
@@ -20,22 +19,22 @@ import {
 } from "lucide-react";
 
 export default function AdminAnalyticsPage() {
+  const { firebaseUser, role, loading: authLoading } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
 
-  const fetchData = async () => {
-    const user = auth.currentUser;
-    if (!user) return;
+  const fetchData = useCallback(async () => {
+    if (!firebaseUser) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
 
     try {
-      const userProfile = await getUserProfile(user.uid);
-      const role = userProfile?.role || "customer";
-
       const productsList = await getProducts({
-        adminId: role === "admin" ? undefined : user.uid,
+        adminId: role === "admin" ? undefined : firebaseUser.uid,
         includeUnapproved: true,
       });
 
@@ -45,11 +44,12 @@ export default function AdminAnalyticsPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [firebaseUser, role]);
 
   useEffect(() => {
+    if (authLoading) return;
     fetchData();
-  }, []);
+  }, [authLoading, fetchData]);
 
   // Aggregated Summary
   const stats = useMemo(() => {

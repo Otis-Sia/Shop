@@ -3,17 +3,23 @@ import { GoogleGenAI } from '@google/genai';
 import { getServiceSupabase } from '@/lib/supabase/server';
 import { searchProductImages } from '@/lib/images/search';
 import { sanitizeCatalogImageUrls } from '@/lib/images/catalog-images';
+import { requireRole, isSafeExternalImageUrl } from '@/lib/server/auth';
 
 export const dynamic = 'force-dynamic';
 
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
 export async function POST(req: Request) {
   try {
+    const roleCheck = await requireRole(req, ['admin', 'merchant']);
+    if (roleCheck.error) return roleCheck.error;
+
     const { rawDetails = '', images = [], currentName = '', findImages = false } = await req.json();
     if (!rawDetails && (!images || images.length === 0)) {
       return NextResponse.json({ error: 'Please provide either raw details or at least one image.' }, { status: 400 });
     }
-    if (!process.env.GEMINI_API_KEY) {
-      return NextResponse.json({ error: 'GEMINI_API_KEY not configured.' }, { status: 500 });
+    if (!process.env.GEMINI_API_KEY && !process.env.GROQ_API_KEY && !process.env.DEEPSEEK_API_KEY) {
+      return NextResponse.json({ error: 'No AI provider API key is configured.' }, { status: 500 });
     }
     const supabase = getServiceSupabase();
 
@@ -27,7 +33,7 @@ export async function POST(req: Request) {
       }))
     })) : [];
 
-    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+    const ai = process.env.GEMINI_API_KEY ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }) : null;
     const prompt = `
 You are an expert e-commerce copywriter, merchandiser, and data extraction specialist.
 We are creating or updating a product. Below is the available context:
@@ -72,29 +78,32 @@ Return a JSON object containing the following fields based on the provided text 
   * "stock": Estimated stock quantity (e.g. 15).
   * "attributes": Array of key-value attributes (e.g. [{"name": "Color", "value": "Green"}]).
   If multiple colors or sizes are listed in the description (e.g. Green, Blue, Clear, Pink), ALWAYS generate a corresponding variant object for each choice!
+- groupCategory: broad top-level grouping (e.g. "Home & Kitchen", "Electronics", "Fashion"). Match an existing groupCategory if applicable, or create a fitting new one.
 - category: primary category under the group (e.g. "Kitchen Appliances", "Smartphones", "Men's Clothing"). Match existing category if applicable, or create an appropriate new category.
 - subcategories: array of 1-4 specific subcategory names (e.g. ["Blenders & Mixers", "Food Processors"]). Match existing subcategories if applicable, or create fitting new subcategories.
-- tags: array of 5‑8 relevant search tags.
-- labels: array of 1‑3 promotional labels (e.g. "Featured", "New Arrival").
-- imageAltTexts: array of 2‑3 descriptive image alt text strings based on the product.
+- tags: array of 5-8 relevant search tags.
+- labels: array of 1-3 promotional labels (e.g. "Featured", "New Arrival").
+- imageAltTexts: array of 2-3 descriptive image alt text strings based on the product.
 
 Do not include markdown code fences (like \`\`\`json). Output raw valid JSON only.`;
 
 
-    // Process up to 3 images for AI vision
+    // Process up to 3 images for AI vision (with SSRF protection and size cap)
     const imageParts = await Promise.all(
-      (images || []).slice(0, 3).map(async (url: string) => {
+      (Array.isArray(images) ? images : []).slice(0, 3).map(async (url: string) => {
         try {
+          if (!isSafeExternalImageUrl(url)) {
+            return null;
+          }
           const imgRes = await fetch(url);
           if (!imgRes.ok) return null;
+          const mimeType = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+          if (!mimeType.startsWith('image/')) return null;
+          const contentLength = Number(imgRes.headers.get('content-length') || 0);
+          if (contentLength > MAX_IMAGE_BYTES) return null;
           const arrayBuffer = await imgRes.arrayBuffer();
-          const bytes = new Uint8Array(arrayBuffer);
-          let binary = '';
-          for (let i = 0; i < bytes.byteLength; i++) {
-            binary += String.fromCharCode(bytes[i]);
-          }
-          const base64Data = btoa(binary);
-          const mimeType = imgRes.headers.get('content-type') || 'image/jpeg';
+          if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > MAX_IMAGE_BYTES) return null;
+          const base64Data = Buffer.from(arrayBuffer).toString('base64');
           return {
             inlineData: {
               data: base64Data,
@@ -124,6 +133,7 @@ Do not include markdown code fences (like \`\`\`json). Output raw valid JSON onl
     
     // 1. Try gemini-3.6-flash first
     try {
+      if (!ai) throw new Error('GEMINI_API_KEY is not configured.');
       const response = await ai.models.generateContent({
         model: 'gemini-3.6-flash',
         contents: requestContents as any,
@@ -136,6 +146,7 @@ Do not include markdown code fences (like \`\`\`json). Output raw valid JSON onl
       
       try {
         // 2. Fallback to gemini-3.7-flash
+        if (!ai) throw new Error('GEMINI_API_KEY is not configured.');
         const response2 = await ai.models.generateContent({
           model: 'gemini-3.7-flash',
           contents: requestContents as any,

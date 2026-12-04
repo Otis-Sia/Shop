@@ -248,7 +248,7 @@ export async function searchProductImages(query: string, count: number = 6): Pro
   try {
     const url = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(cleanQuery)}&gsrlimit=${count * 2}&prop=imageinfo&iiprop=url|mime&format=json`;
     const res = await fetch(url, {
-      headers: { 'User-Agent': 'ShopApp/1.0 (contact@example.com)' },
+      headers: { 'User-Agent': 'JUJ4-Shop-Platform/1.0 (https://juj4.cepine.com; support@juj4.cepine.com)' },
     });
     if (res.ok) {
       const data: any = await res.json();

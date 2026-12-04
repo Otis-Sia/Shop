@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { verifyIdToken } from '@/lib/firebase-auth-edge';
 import { getServiceSupabase } from '@/lib/supabase/server';
 import { syncSingleProduct, deleteProducts } from '@/lib/api/meta';
+import { mapDbProductToProduct, queryProductById, stripConfidentialProductFields } from '@/lib/server/products';
+import { verifyRequestAuth } from '@/lib/server/auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,113 +13,27 @@ export async function GET(
 ) {
   try {
     const { id } = await params;
-    const supabase = getServiceSupabase();
+    const formattedProduct = await queryProductById(id);
 
-    const { data: product, error } = await supabase
-      .from('products')
-      .select(`
-        *,
-        product_variants (*),
-        product_reviews (*),
-        users:merchant_id (uid, first_name, last_name, store_name, merchant_status, business_type)
-      `)
-      .eq('id', id)
-      .maybeSingle();
-
-    if (!product) {
+    if (!formattedProduct) {
       return NextResponse.json({ error: 'Product not found' }, { status: 404 });
     }
 
-    const imageUrls = product.image_urls || [];
-    const merchantProfile = product.users;
-    const merchantName = merchantProfile?.store_name || (merchantProfile?.first_name ? `${merchantProfile.first_name} ${merchantProfile.last_name || ''}`.trim() : undefined);
+    let isPrivileged = false;
+    const auth = await verifyRequestAuth(request);
+    if (auth) {
+      const supabase = getServiceSupabase();
+      const { data: profile } = await supabase
+        .from('users')
+        .select('role')
+        .eq('uid', auth.uid)
+        .maybeSingle();
+      isPrivileged = profile?.role === 'admin' || formattedProduct.merchant_id === auth.uid;
+    }
 
-    const rawVariants = product.product_variants || [];
-    const mappedVariants = rawVariants.map((v: any) => {
-      const color = v.color || (Array.isArray(v.attributes) ? v.attributes.find((a: any) => a.name?.toLowerCase() === 'color')?.value : '') || '';
-      const size = v.size || (Array.isArray(v.attributes) ? v.attributes.find((a: any) => a.name?.toLowerCase() === 'size')?.value : '') || '';
-      const attrValues = Array.isArray(v.attributes) ? v.attributes.map((a: any) => a.value).filter(Boolean) : [];
-      const fallbackName = attrValues.length > 0 ? attrValues.join(' / ') : [color, size].filter(Boolean).join(' / ');
-      const name = (v.name && !v.name.toLowerCase().startsWith('option ')) ? v.name : (fallbackName || 'Variant');
-
-      return {
-        id: v.id,
-        productId: v.product_id,
-        name: name,
-        sku: v.sku || '',
-        size: size,
-        color: color,
-        attributes: v.attributes || [],
-        price: Number(v.price || 0),
-        compareAtPrice: v.compare_at_price !== null && v.compare_at_price !== undefined ? Number(v.compare_at_price) : undefined,
-        costPrice: v.cost_price !== null && v.cost_price !== undefined ? Number(v.cost_price) : undefined,
-        stock: v.stock !== null && v.stock !== undefined ? Number(v.stock) : 0,
-        imageUrl: v.image_url || (Array.isArray(v.images) ? v.images[0] : '') || ''
-      };
+    return NextResponse.json({
+      product: isPrivileged ? formattedProduct : stripConfidentialProductFields(formattedProduct),
     });
-
-    const derivedColors = (product.colors && product.colors.length > 0)
-      ? product.colors
-      : Array.from(new Set(mappedVariants.map((v: any) => v.color).filter(Boolean)));
-    const derivedSizes = (product.sizes && product.sizes.length > 0)
-      ? product.sizes
-      : Array.from(new Set(mappedVariants.map((v: any) => v.size).filter(Boolean)));
-
-    const formattedProduct = {
-      id: isNaN(Number(product.id)) ? product.id : Number(product.id),
-      dbId: product.id,
-      name: product.name || '',
-      price: Number(product.price || 0),
-      salePrice: product.sale_price ? Number(product.sale_price) : undefined,
-      saleStartDate: product.sale_start_date,
-      saleEndDate: product.sale_end_date,
-      description: product.description || '',
-      shortDescription: product.short_description || '',
-      category: product.category || '',
-      groupCategory: product.group_category || '',
-      subcategories: product.subcategories || [],
-      stock: product.stock !== null && product.stock !== undefined ? Number(product.stock) : 0,
-      tags: product.tags || [],
-      features: product.features || [],
-      attributes: product.attributes || {},
-      weight: product.weight !== null && product.weight !== undefined ? Number(product.weight) : undefined,
-      weightUnit: product.weight_unit || 'kg',
-      labels: product.labels || [],
-      colors: derivedColors,
-      sizes: derivedSizes,
-      grades: product.grades || [],
-      sku: product.sku || '',
-      capacity: product.capacity || '',
-      power: product.power || '',
-      discount: product.discount ? Number(product.discount) : 0,
-      brand: product.brand || '',
-      countryOfOrigin: product.country_of_origin || '',
-      supplierName: product.supplier_name || '',
-      costPrice: product.cost_price !== null && product.cost_price !== undefined ? Number(product.cost_price) : undefined,
-      currency: product.currency || 'KES',
-
-      image_url: imageUrls.length > 0 ? imageUrls[0] : (product.image_url || ''),
-      imageUrls: imageUrls,
-      imageAltTexts: product.image_alt_texts || {},
-      additional_images: imageUrls.length > 1 ? imageUrls.slice(1) : [],
-      adminId: product.merchant_id || 'admin',
-      merchant_id: product.merchant_id || 'admin',
-      merchantName,
-      merchantStatus: merchantProfile?.merchant_status,
-      allowMultiplePurchases: product.allow_multiple_purchases !== false,
-      hasVariants: product.has_variants || false,
-      variants: mappedVariants,
-      reviews: product.product_reviews || [],
-      
-      trackInventory: product.track_inventory !== false,
-      lowStockAlert: product.low_stock_alert || false,
-      allowBackorders: product.allow_backorders || false,
-      videoUrl: product.video_url || '',
-      createdAt: product.created_at,
-      updatedAt: product.updated_at
-    };
-
-    return NextResponse.json({ product: formattedProduct });
   } catch (error: any) {
     console.error('Error fetching single product:', error);
     return NextResponse.json({ error: error.message || 'Failed to fetch product' }, { status: 500 });
@@ -246,7 +162,7 @@ export async function PATCH(
       allowedUpdates.supplier_name = sup;
     }
     if (body.sku !== undefined) {
-      allowedUpdates.sku = body.sku;
+      allowedUpdates.sku = typeof body.sku === 'string' && body.sku.trim() ? body.sku.trim() : null;
     }
     if (body.costPrice !== undefined || body.cost_price !== undefined) {
       const cp = body.costPrice !== undefined ? (body.costPrice === '' ? null : Number(body.costPrice)) : (body.cost_price === '' ? null : Number(body.cost_price));
@@ -287,7 +203,12 @@ export async function PATCH(
       allowedUpdates.sale_price = parsedSp;
     }
     if (body.stock !== undefined) {
-      allowedUpdates.stock = body.stock === '' || body.stock === null ? null : Number(body.stock);
+      const parsedStock = body.stock === '' || body.stock === null ? null : Number(body.stock);
+      if (parsedStock !== null && (!Number.isFinite(parsedStock) || parsedStock < 0)) {
+        return NextResponse.json({ error: 'Stock must be a non-negative number' }, { status: 400 });
+      }
+      allowedUpdates.stock = parsedStock;
+      allowedUpdates.stock_quantity = parsedStock ?? 0;
     }
 
     const { data: updatedProduct, error: updateError } = await supabase
@@ -301,12 +222,15 @@ export async function PATCH(
       throw updateError;
     }
 
-    // Delta sync: sync updated fields to Meta Catalog in the background
+    // Delta sync: pass mapped camelCase product to Meta Catalog
     try {
-      syncSingleProduct(updatedProduct).catch((syncErr: any) => {
+      const mappedForSync = mapDbProductToProduct(updatedProduct);
+      syncSingleProduct(mappedForSync).catch((syncErr: any) => {
         console.warn("Background delta sync warning for product", id, syncErr.message);
       });
-    } catch (_) {}
+    } catch {
+      // Non-blocking sync
+    }
 
     return NextResponse.json({ success: true, product: updatedProduct });
   } catch (error: any) {

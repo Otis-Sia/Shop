@@ -1,26 +1,15 @@
 import { NextResponse } from 'next/server';
-import { verifyIdToken } from '@/lib/firebase-auth-edge';
 import { getServiceSupabase } from '@/lib/supabase/server';
-import crypto from 'crypto';
+import { requireRole } from '@/lib/server/auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
   try {
-    const authHeader = request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const roleCheck = await requireRole(request, ['admin', 'merchant']);
+    if (roleCheck.error) return roleCheck.error;
 
-    const token = authHeader.split('Bearer ')[1];
-    let decoded;
-    try {
-      decoded = await verifyIdToken(token);
-    } catch {
-      return NextResponse.json({ error: 'Unauthorized: Invalid token' }, { status: 401 });
-    }
-
-    const uid = decoded.sub;
+    const uid = roleCheck.auth.uid;
     const body = await request.json();
     const supabase = getServiceSupabase();
 
@@ -30,17 +19,17 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'rawDetails and generatedJson are required' }, { status: 400 });
     }
 
-    const id = `ai_fill_${uid}`; // Keep the latest auto-fill for the merchant
+    const id = `ai_fill_${uid}`;
 
     const { data, error } = await supabase
       .from('ai_fills')
       .upsert({
-        id: id,
+        id,
         merchant_id: uid,
         product_id: productId || null,
         raw_details: rawDetails,
         generated_json: generatedJson,
-        updated_at: new Date().toISOString()
+        updated_at: new Date().toISOString(),
       })
       .select()
       .single();

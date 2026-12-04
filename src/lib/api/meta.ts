@@ -1,25 +1,31 @@
 import axios from "axios";
 import { sanitizeCatalogImageUrls, isValidCatalogImageUrl } from "@/lib/images/catalog-images";
+import { readRuntimeEnv } from "@/lib/server/auth";
 
 try {
   // Prevent IPv6 timeout issues when calling Meta Graph API on Linux/serverless
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require("dns").setDefaultResultOrder?.("ipv4first");
-} catch (_) {}
+} catch {
+  // Ignored on runtimes without dns.setDefaultResultOrder
+}
 
-const GRAPH_VERSION = process.env.META_GRAPH_VERSION || "v18.0";
-const ACCESS_TOKEN = process.env.META_ACCESS_TOKEN;
-const CATALOG_ID = process.env.META_CATALOG_ID;
-const PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID;
+const getMetaConfig = () => ({
+  graphVersion: readRuntimeEnv("META_GRAPH_VERSION") || "v21.0",
+  accessToken: readRuntimeEnv("META_ACCESS_TOKEN"),
+  catalogId: readRuntimeEnv("META_CATALOG_ID"),
+  phoneNumberId: readRuntimeEnv("WHATSAPP_PHONE_NUMBER_ID"),
+});
 
 const getGraphClient = () => {
-  if (!ACCESS_TOKEN) {
+  const { accessToken, graphVersion } = getMetaConfig();
+  if (!accessToken) {
     throw new Error("META_ACCESS_TOKEN is not set.");
   }
   return axios.create({
-    baseURL: `https://graph.facebook.com/${GRAPH_VERSION}`,
+    baseURL: `https://graph.facebook.com/${graphVersion}`,
     headers: {
-      Authorization: `Bearer ${ACCESS_TOKEN}`,
+      Authorization: `Bearer ${accessToken}`,
       "Content-Type": "application/json",
     },
   });
@@ -91,10 +97,11 @@ function buildRichWhatsAppDescription(product: any): string {
  * Meta identifies the product using the "id" / retailer ID.
  */
 export async function syncProducts(products: any[]) {
-  if (!CATALOG_ID) throw new Error("META_CATALOG_ID is not set.");
+  const { catalogId } = getMetaConfig();
+  if (!catalogId) throw new Error("META_CATALOG_ID is not set.");
   
   const graph = getGraphClient();
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || "https://juj4.cepine.com";
+  const appUrl = (readRuntimeEnv("NEXT_PUBLIC_APP_URL") || readRuntimeEnv("NEXT_PUBLIC_SITE_URL") || "https://juj4.cepine.com").replace(/\/+$/, "");
   
   const requests = products
     .filter((p) => p && (p.id || p.sku) && p.name)
@@ -151,7 +158,7 @@ export async function syncProducts(products: any[]) {
     return { message: "No valid products to sync." };
   }
 
-  const response = await graph.post(`/${CATALOG_ID}/items_batch`, {
+  const response = await graph.post(`/${catalogId}/items_batch`, {
     allow_upsert: true,
     item_type: "PRODUCT_ITEM",
     requests,
@@ -182,7 +189,8 @@ export async function syncSingleProduct(product: any) {
  * Automatically create or sync Product Sets on Meta Catalog for each product category.
  */
 export async function syncProductSets(categories: string[]) {
-  if (!CATALOG_ID) throw new Error("META_CATALOG_ID is not set.");
+  const { catalogId } = getMetaConfig();
+  if (!catalogId) throw new Error("META_CATALOG_ID is not set.");
   const graph = getGraphClient();
 
   const uniqueCategories = Array.from(new Set(categories.filter((c) => Boolean(c) && c.trim() !== "")));
@@ -193,7 +201,7 @@ export async function syncProductSets(categories: string[]) {
   // Fetch existing product sets
   let existingSets: { id: string; name: string; filter?: any }[] = [];
   try {
-    const existingRes = await graph.get(`/${CATALOG_ID}/product_sets`, {
+    const existingRes = await graph.get(`/${catalogId}/product_sets`, {
       params: { fields: "id,name,filter", limit: 100 },
     });
     existingSets = existingRes.data?.data || [];
@@ -229,7 +237,7 @@ export async function syncProductSets(categories: string[]) {
     }
 
     try {
-      const response = await graph.post(`/${CATALOG_ID}/product_sets`, {
+      const response = await graph.post(`/${catalogId}/product_sets`, {
         name: category,
         filter: filterObj,
       });
@@ -255,7 +263,8 @@ export async function syncProductSets(categories: string[]) {
  * Delete products from the Meta catalog.
  */
 export async function deleteProducts(skus: string[]) {
-  if (!CATALOG_ID) throw new Error("META_CATALOG_ID is not set.");
+  const { catalogId } = getMetaConfig();
+  if (!catalogId) throw new Error("META_CATALOG_ID is not set.");
   
   const graph = getGraphClient();
   
@@ -266,7 +275,7 @@ export async function deleteProducts(skus: string[]) {
     },
   }));
 
-  const response = await graph.post(`/${CATALOG_ID}/items_batch`, {
+  const response = await graph.post(`/${catalogId}/items_batch`, {
     item_type: "PRODUCT_ITEM",
     requests,
   });
@@ -288,8 +297,9 @@ export async function sendWhatsAppProduct({
   bodyText?: string;
   footerText?: string;
 }) {
-  if (!PHONE_NUMBER_ID) throw new Error("WHATSAPP_PHONE_NUMBER_ID is not set.");
-  if (!CATALOG_ID) throw new Error("META_CATALOG_ID is not set.");
+  const { phoneNumberId, catalogId } = getMetaConfig();
+  if (!phoneNumberId) throw new Error("WHATSAPP_PHONE_NUMBER_ID is not set.");
+  if (!catalogId) throw new Error("META_CATALOG_ID is not set.");
   
   const graph = getGraphClient();
   
@@ -311,13 +321,13 @@ export async function sendWhatsAppProduct({
           }
         : {}),
       action: {
-        catalog_id: CATALOG_ID,
+        catalog_id: catalogId,
         product_retailer_id: sku,
       },
     },
   };
 
-  const response = await graph.post(`/${PHONE_NUMBER_ID}/messages`, payload);
+  const response = await graph.post(`/${phoneNumberId}/messages`, payload);
 
   return response.data;
 }

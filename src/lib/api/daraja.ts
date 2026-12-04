@@ -38,12 +38,14 @@ export function formatMpesaPhoneNumber(phone: string): string {
 }
 
 /**
- * Generate formatted timestamp: YYYYMMDDHHmmss
+ * Generate formatted timestamp in East Africa Time (UTC+3): YYYYMMDDHHmmss
+ * Safaricom Daraja validates timestamps against EAT regardless of server/Worker UTC timezone.
  */
-export function getDarajaTimestamp(): string {
-  const date = new Date();
+export function getDarajaTimestamp(now: Date = new Date()): string {
+  const eatMs = now.getTime() + 3 * 60 * 60 * 1000;
+  const date = new Date(eatMs);
   const pad = (n: number) => (n < 10 ? '0' + n : n.toString());
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+  return `${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}`;
 }
 
 /**
@@ -168,10 +170,24 @@ export async function initiateSTKPush({
 
   // Build callback URL with optional secret token for verification
   const secret = process.env.DARAJA_CALLBACK_SECRET;
-  const defaultCallback = `${process.env.NEXT_PUBLIC_APP_URL || 'https://juj4.cepine.com'}/api/mpesa/callback${
-    secret ? `?secret=${encodeURIComponent(secret)}` : ''
-  }`;
-  const resolvedCallback = callbackUrl || process.env.DARAJA_CALLBACK_URL || defaultCallback;
+  const appBase = (
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    'https://juj4.cepine.com'
+  ).replace(/\/+$/, '');
+  const baseCallback = callbackUrl || process.env.DARAJA_CALLBACK_URL || `${appBase}/api/mpesa/callback`;
+  let resolvedCallback = baseCallback;
+  if (secret) {
+    try {
+      const cbUrl = new URL(baseCallback);
+      if (!cbUrl.searchParams.has('secret')) {
+        cbUrl.searchParams.set('secret', secret);
+      }
+      resolvedCallback = cbUrl.toString();
+    } catch {
+      resolvedCallback = `${baseCallback}${baseCallback.includes('?') ? '&' : '?'}secret=${encodeURIComponent(secret)}`;
+    }
+  }
 
   const payload = {
     BusinessShortCode: shortCode,

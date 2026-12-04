@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { getProducts, Product } from "@/lib/api/products";
 import Link from "next/link";
 import { useToast } from "@/components/providers/ToastProvider";
+import { useAuth } from "@/components/providers/AuthProvider";
 import { auth } from "@/lib/firebase";
 import { CheckCircle } from "lucide-react";
 
@@ -27,6 +28,7 @@ function calcSimilarity(s1: string, s2: string) {
 }
 
 export default function DeduplicatePage() {
+  const { firebaseUser, role, loading: authLoading } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [duplicateGroups, setDuplicateGroups] = useState<Product[][]>([]);
@@ -57,9 +59,14 @@ export default function DeduplicatePage() {
   }, []);
 
   useEffect(() => {
+    if (authLoading) return;
     async function load() {
       try {
-        const data = await getProducts({ limit: 1000 });
+        const data = await getProducts({
+          limit: 1000,
+          includeUnapproved: true,
+          adminId: role === "admin" ? undefined : firebaseUser?.uid,
+        });
         setProducts(data);
         scanDuplicates(data);
       } catch (err: any) {
@@ -69,7 +76,7 @@ export default function DeduplicatePage() {
       }
     }
     load();
-  }, [scanDuplicates, showToast]);
+  }, [authLoading, firebaseUser, role, scanDuplicates, showToast]);
 
   const handleDelete = async (id: string | number) => {
     if (!window.confirm("Are you sure you want to delete this product?")) return;

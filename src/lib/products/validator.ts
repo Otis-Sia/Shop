@@ -128,12 +128,13 @@ export const baseProductSchema = z.object({
 
   name: z.string().min(1, "Product name is required").max(255),
   description: z.string().max(50000).optional().default(""),
-  shortDescription: z.string().max(1000).optional(),
+  shortDescription: z.string().max(500).optional(),
   sku: z.string().max(100).optional(),
   status: z.enum(["draft", "active", "archived", "out_of_stock"]).optional().default("draft"),
 
   categoryIds: z.array(z.string()).optional().default([]),
   tags: z.array(z.string().max(60)).max(50).optional().default([]),
+  features: z.array(z.string().max(500)).max(50).optional().default([]),
   brand: z.string().max(120).optional(),
   supplierName: z.string().min(1, "Supplier name is required").max(255),
 

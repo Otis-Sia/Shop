@@ -9,10 +9,12 @@ import { getMyOrders } from '@/lib/api/order';
 import { Order, OrderStatus } from '@/types/schema';
 import Icon from '@/components/Icon';
 import { CURRENCY_CONFIG } from '@/lib/utils/currency';
+import { STORE_CONFIG } from '@/lib/config/store';
 
 const STATUS_CONFIG: Record<OrderStatus, { label: string; bg: string; text: string }> = {
   pending: { label: 'Pending', bg: 'bg-surface-container', text: 'text-on-surface' },
   paid: { label: 'Paid', bg: 'bg-amber-200 dark:bg-amber-900', text: 'text-amber-900 dark:text-amber-200' },
+  processing: { label: 'Processing', bg: 'bg-blue-200 dark:bg-blue-900', text: 'text-blue-900 dark:text-blue-200' },
   shipped: { label: 'Shipped', bg: 'bg-on-surface', text: 'text-surface' },
   delivered: { label: 'Delivered', bg: 'bg-green-200 dark:bg-green-900', text: 'text-green-900 dark:text-green-200' },
   cancelled: { label: 'Cancelled', bg: 'bg-error-container', text: 'text-on-error-container' },
@@ -21,6 +23,7 @@ const STATUS_CONFIG: Record<OrderStatus, { label: string; bg: string; text: stri
 const TIMELINE_STEPS: { key: OrderStatus; label: string }[] = [
   { key: 'pending', label: 'Pending' },
   { key: 'paid', label: 'Paid' },
+  { key: 'processing', label: 'Processing' },
   { key: 'shipped', label: 'Shipped' },
   { key: 'delivered', label: 'Delivered' },
 ];
@@ -81,7 +84,7 @@ export default function OrdersPage() {
   };
 
   return (
-    <main className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow">
+    <div className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow w-full">
       {/* Page Header */}
       <div className="mb-12">
         <h1 className="font-headline-md text-3xl md:text-5xl font-black uppercase tracking-tighter text-on-surface">
@@ -185,7 +188,7 @@ export default function OrdersPage() {
                           <div
                             className="absolute top-3 left-0 h-0.5 bg-primary-container transition-all duration-500"
                             style={{
-                              width: `${(timelineIdx / (TIMELINE_STEPS.length - 1)) * 100}%`,
+                              width: `${(Math.max(0, timelineIdx) / (TIMELINE_STEPS.length - 1)) * 100}%`,
                             }}
                           />
 
@@ -237,7 +240,7 @@ export default function OrdersPage() {
                         </h4>
                         <div className="space-y-3">
                           {order.items.map((item, idx) => {
-                            const imgUrl = item.imageUrl || (item as any).image_url || 'https://via.placeholder.com/60';
+                            const imgUrl = item.imageUrl || (item as any).image_url || STORE_CONFIG.defaultFallbackImage;
                             return (
                               <div
                                 key={`${item.productId}-${idx}`}
@@ -346,6 +349,6 @@ export default function OrdersPage() {
           })}
         </div>
       )}
-    </main>
+    </div>
   );
 }

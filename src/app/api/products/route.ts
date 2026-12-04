@@ -3,215 +3,66 @@ import { verifyIdToken } from '@/lib/firebase-auth-edge';
 import { getServiceSupabase } from '@/lib/supabase/server';
 import { syncSingleProduct } from '@/lib/api/meta';
 import { sanitizeCatalogImageUrls } from '@/lib/images/catalog-images';
+import { mapDbProductToProduct, queryProducts, stripConfidentialProductFields } from '@/lib/server/products';
+import { verifyRequestAuth } from '@/lib/server/auth';
 
 export const dynamic = 'force-dynamic';
-
-const mapDbProductToProduct = (p: any, variants: any[] = [], merchantProfile: any = null) => {
-  const imageUrls = p.image_urls || [];
-  const primaryImage = imageUrls.length > 0 ? imageUrls[0] : (p.image_url || '');
-  const additionalImages = imageUrls.length > 1 ? imageUrls.slice(1) : [];
-
-  let merchantName = undefined;
-  let merchantStatus = undefined;
-  let merchantInfo = undefined;
-
-  if (merchantProfile) {
-    merchantName = merchantProfile.store_name || (merchantProfile.first_name ? `${merchantProfile.first_name} ${merchantProfile.last_name || ''}`.trim() : undefined);
-    merchantStatus = merchantProfile.merchant_status;
-    merchantInfo = merchantProfile.business_category ? `${merchantProfile.business_category} seller` : undefined;
-  }
-
-  return {
-    id: isNaN(Number(p.id)) ? p.id : Number(p.id),
-    dbId: p.id,
-    name: p.name || '',
-    price: Number(p.price || 0),
-    salePrice: p.sale_price ? Number(p.sale_price) : undefined,
-    saleStartDate: p.sale_start_date,
-    saleEndDate: p.sale_end_date,
-    description: p.description || '',
-    shortDescription: p.short_description || '',
-    category: p.category || '',
-    groupCategory: p.group_category || '',
-    subcategories: p.subcategories || [],
-    stock: p.stock !== null && p.stock !== undefined ? Number(p.stock) : 0,
-    tags: p.tags || [],
-    features: p.features || [],
-    labels: p.labels || [],
-    colors: p.colors || [],
-    sizes: p.sizes || [],
-    grades: p.grades || [],
-    capacity: p.capacity || '',
-    power: p.power || '',
-    weight: p.weight !== null && p.weight !== undefined ? Number(p.weight) : undefined,
-    weightUnit: p.weight_unit || 'kg',
-    attributes: p.attributes || {},
-    discount: p.discount ? Number(p.discount) : 0,
-    brand: p.brand || '',
-    countryOfOrigin: p.country_of_origin || '',
-    supplierName: p.supplier_name || '',
-    costPrice: p.cost_price !== null && p.cost_price !== undefined ? Number(p.cost_price) : undefined,
-    currency: p.currency || 'KES',
-
-    image_url: primaryImage,
-    imageUrls: imageUrls,
-    imageAltTexts: p.image_alt_texts || {},
-    additional_images: additionalImages,
-    adminId: p.merchant_id || 'admin',
-    merchant_id: p.merchant_id || 'admin',
-    merchantName,
-    merchantStatus,
-    merchantInfo,
-    allowMultiplePurchases: p.allow_multiple_purchases !== false,
-    hasVariants: p.has_variants || false,
-    variants: variants.map((v: any, idx: number) => {
-      const color = v.color || (Array.isArray(v.attributes) ? v.attributes.find((a: any) => a.name?.toLowerCase() === 'color')?.value : '') || '';
-      const size = v.size || (Array.isArray(v.attributes) ? v.attributes.find((a: any) => a.name?.toLowerCase() === 'size')?.value : '') || '';
-      const attrValues = Array.isArray(v.attributes) ? v.attributes.map((a: any) => a.value).filter(Boolean) : [];
-      const fallbackName = attrValues.length > 0 ? attrValues.join(' / ') : [color, size].filter(Boolean).join(' / ');
-      const name = (v.name && !v.name.toLowerCase().startsWith('option ')) ? v.name : (fallbackName || `Variant ${idx + 1}`);
-
-      return {
-        id: v.id,
-        productId: v.product_id,
-        name: name,
-        sku: v.sku || '',
-        size: size,
-        color: color,
-        attributes: v.attributes || [],
-        price: Number(v.price || 0),
-        stock: v.stock !== null && v.stock !== undefined ? Number(v.stock) : 0,
-        imageUrl: v.image_url || v.imageUrl || ''
-      };
-    }),
-    reviewStats: {
-      totalReviews: (p.product_reviews || []).length,
-      averageRating: (p.product_reviews || []).length > 0
-        ? (p.product_reviews.reduce((acc: number, r: any) => acc + (Number(r.rating) || 0), 0) / p.product_reviews.length)
-        : 0
-    },
-    analytics: p.product_analytics ? {
-      views: Number(p.product_analytics.views || 0),
-      cartAdditions: Number(p.product_analytics.cart_additions || 0),
-      wishlistAdditions: Number(p.product_analytics.wishlist_additions || 0),
-      purchases: Number(p.product_analytics.purchases || 0),
-      popularityScore: Number(p.product_analytics.popularity_score || 0),
-    } : {
-      views: 0,
-      cartAdditions: 0,
-      wishlistAdditions: 0,
-      purchases: 0,
-      popularityScore: 0,
-    },
-    
-    trackInventory: p.track_inventory !== false,
-    lowStockAlert: p.low_stock_alert || false,
-    allowBackorders: p.allow_backorders || false,
-    videoUrl: p.video_url || '',
-    createdAt: p.created_at,
-    updatedAt: p.updated_at
-  };
-};
 
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
-    const keyword = searchParams.get('keyword');
-    const category = searchParams.get('category');
-    const supplier = searchParams.get('supplier');
-    const maxPrice = searchParams.get('maxPrice') ? Number(searchParams.get('maxPrice')) : null;
-    const adminId = searchParams.get('adminId');
-    
+    const keyword = searchParams.get('keyword') || undefined;
+    const category = searchParams.get('category') || undefined;
+    const supplier = searchParams.get('supplier') || undefined;
+    const maxPriceParam = searchParams.get('maxPrice');
+    const maxPrice = maxPriceParam ? Number(maxPriceParam) : undefined;
+    const adminId = searchParams.get('adminId') || undefined;
+
     const newArrivals = searchParams.get('newArrivals') === 'true';
-    const includeUnapproved = searchParams.get('includeUnapproved') === 'true';
-    const limit = searchParams.get('limit') ? Number(searchParams.get('limit')) : null;
+    const requestedIncludeUnapproved = searchParams.get('includeUnapproved') === 'true';
+    const limitParam = searchParams.get('limit');
+    const limit = limitParam ? Number(limitParam) : undefined;
 
-    const supabase = getServiceSupabase();
-
-    let query = supabase.from('products').select(`
-      *,
-      product_variants (*),
-      product_analytics (*),
-      product_reviews (rating),
-      users:merchant_id (uid, first_name, last_name, store_name, merchant_status, business_type)
-    `);
-
-    if (category) {
-      query = query.eq('category', category);
-    }
-    if (supplier) {
-      query = query.eq('supplier_name', supplier);
-    }
-    if (adminId) {
-      query = query.eq('merchant_id', adminId);
+    // Check whether requester is an authenticated admin/merchant
+    let isPrivileged = false;
+    const auth = await verifyRequestAuth(request);
+    if (auth) {
+      const supabase = getServiceSupabase();
+      const { data: profile } = await supabase
+        .from('users')
+        .select('role, merchant_status')
+        .eq('uid', auth.uid)
+        .maybeSingle();
+      isPrivileged =
+        profile?.role === 'admin' ||
+        profile?.role === 'merchant' ||
+        profile?.merchant_status === 'approved' ||
+        profile?.merchant_status === 'verified';
     }
 
-    if (maxPrice !== null && !isNaN(maxPrice)) {
-      query = query.lte('price', maxPrice);
-    }
+    const rawProducts = await queryProducts({
+      keyword,
+      category,
+      supplier: isPrivileged ? supplier : undefined,
+      maxPrice,
+      adminId,
+      newArrivals,
+      includeUnapproved: isPrivileged && requestedIncludeUnapproved,
+      limit,
+    });
 
-    if (limit && limit > 0) {
-      query = query.limit(limit);
-    }
-
-    query = query.order('created_at', { ascending: false });
-
-    const { data: dbProducts, error } = await query;
-
-    if (error) {
-      console.error('Error fetching products from Supabase:', error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
-    }
-
-    let products: any[] = (dbProducts || []).map((p: any) =>
-      mapDbProductToProduct(p, p.product_variants || [], p.users)
-    );
-
-    // Filter unapproved merchants if requested
-    if (!includeUnapproved) {
-      products = products.filter(p =>
-        p.adminId === 'admin' ||
-        p.merchantStatus === 'approved' ||
-        p.merchantStatus === 'verified' ||
-        !p.merchantStatus
-      );
-    }
-
-    // Keyword filtering
-    if (keyword) {
-      const searchTerms = keyword.toLowerCase().split(/\s+/).filter(Boolean);
-      products = products.filter(p => {
-        const searchableText = [
-          p.name,
-          p.description,
-          p.category || '',
-          p.brand || '',
-          ...(p.tags || [])
-        ].join(' ').toLowerCase();
-        return searchTerms.every(term => searchableText.includes(term));
-      });
-    }
-
-    // New arrivals filter (within past 14 days)
-    if (newArrivals) {
-      const oneWeekAgo = new Date();
-      oneWeekAgo.setDate(oneWeekAgo.getDate() - 14);
-      products = products.filter(p => {
-        if (!p.createdAt) return false;
-        return new Date(p.createdAt).getTime() >= oneWeekAgo.getTime();
-      });
-    }
-
-    if (limit && limit > 0) {
-      products = products.slice(0, limit);
-    }
+    const products = isPrivileged
+      ? rawProducts
+      : rawProducts.map(stripConfidentialProductFields);
 
     return NextResponse.json(
       { products },
       {
         headers: {
-          'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
-        }
+          'Cache-Control': isPrivileged
+            ? 'private, no-store'
+            : 'public, s-maxage=60, stale-while-revalidate=300',
+        },
       }
     );
   } catch (error: any) {
@@ -343,16 +194,20 @@ export async function POST(request: Request) {
 
     const merchantIdToUse = existingProd ? existingProd.merchant_id : uid;
 
+    const normalizedSku = typeof body.sku === 'string' && body.sku.trim() ? body.sku.trim() : null;
+    const resolvedCostPrice = body.costPrice !== undefined ? body.costPrice : body.cost_price;
+    const resolvedStock = body.stock !== undefined && body.stock !== null && body.stock !== '' ? Number(body.stock) : 0;
+
     const productPayload = {
       id: productId,
       merchant_id: merchantIdToUse,
 
       name: body.name || '',
-      short_description: body.shortDescription || '',
+      short_description: typeof body.shortDescription === 'string' ? body.shortDescription.slice(0, 500) : '',
       description: body.description || '',
-      sku: body.sku || '',
+      sku: normalizedSku,
       supplier_name: body.supplierName || body.supplier_name || '',
-      cost_price: body.costPrice !== undefined && body.costPrice !== null && body.costPrice !== '' ? Number(body.costPrice) : null,
+      cost_price: resolvedCostPrice !== undefined && resolvedCostPrice !== null && resolvedCostPrice !== '' ? Number(resolvedCostPrice) : null,
       price: Number(body.price || 0),
       sale_price: body.salePrice ? Number(body.salePrice) : null,
       sale_start_date: body.saleStartDate || null,
@@ -362,7 +217,8 @@ export async function POST(request: Request) {
       country_of_origin: body.countryOfOrigin || '',
       currency: body.currency || 'KES',
       track_inventory: body.trackInventory !== false,
-      stock: body.stock !== undefined && body.stock !== null && body.stock !== '' ? Number(body.stock) : 0,
+      stock: resolvedStock,
+      stock_quantity: resolvedStock,
       low_stock_alert: body.lowStockAlert || false,
       allow_backorders: body.allowBackorders || false,
       group_category: body.groupCategory || '',
@@ -446,6 +302,10 @@ export async function POST(request: Request) {
 
       if (variantError) {
         console.error('Error inserting variants:', variantError);
+        return NextResponse.json(
+          { error: `Product saved but failed to save variants: ${variantError.message}` },
+          { status: 500 }
+        );
       }
     }
 

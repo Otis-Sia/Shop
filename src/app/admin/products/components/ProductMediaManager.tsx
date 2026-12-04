@@ -31,9 +31,13 @@ export function ProductMediaManager({ media = [], onChange, productName = "" }: 
     if (!searchQuery.trim()) return;
     setIsSearching(true);
     try {
+      const token = await auth.currentUser?.getIdToken();
       const res = await fetch('/api/admin/products/search-images', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({ query: searchQuery.trim(), count: 8 }),
       });
       const data = await res.json();

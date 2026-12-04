@@ -12,9 +12,9 @@ export const STORE_CONFIG = {
     phone: "/contact"
   },
   companyName: "JUJ4 E-Commerce Inc.",
-  defaultFallbackImage: "https://via.placeholder.com/300?text=No+Image",
-  defaultAvatarImage: "https://via.placeholder.com/150?text=Avatar",
-  adminEmail: "admin@juj4.com",
+  defaultFallbackImage: "/images/placeholder-product.svg",
+  defaultAvatarImage: "/images/placeholder-avatar.svg",
+  adminEmail: "admin@juj4.cepine.com",
   adminStoreName: "JUJ4 Official Store",
   adminInitials: "JU",
 };

@@ -4,6 +4,8 @@ import { useEffect, useState, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { Order } from '@/types/schema';
+import { useAuth } from '@/components/providers/AuthProvider';
+import { clearCart } from '@/lib/api/cart';
 import Icon from '@/components/Icon';
 import { CURRENCY_CONFIG } from '@/lib/utils/currency';
 
@@ -47,28 +49,46 @@ function ConfettiDecor() {
 function OrderConfirmationContent() {
   const searchParams = useSearchParams();
   const orderId = searchParams.get('id') || searchParams.get('checkoutId');
+  const { firebaseUser, loading: authLoading } = useAuth();
 
   const [order, setOrder] = useState<(Order & { id: string }) | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  const [requiresAuth, setRequiresAuth] = useState(false);
 
   useEffect(() => {
+    if (authLoading) return;
+
     if (!orderId) {
       setLoading(false);
       setError(true);
       return;
     }
 
+    if (!firebaseUser) {
+      setLoading(false);
+      setRequiresAuth(true);
+      return;
+    }
+
     const fetchOrder = async () => {
       try {
-        const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`);
+        const token = await firebaseUser.getIdToken();
+        const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
         if (res.ok) {
           const data = await res.json();
           if (data.order) {
             setOrder(data.order);
+            if (data.order.status === 'paid' || data.order.paymentStatus === 'completed') {
+              clearCart().catch(() => {});
+            }
           } else {
             setError(true);
           }
+        } else if (res.status === 401) {
+          setRequiresAuth(true);
         } else {
           setError(true);
         }
@@ -81,24 +101,46 @@ function OrderConfirmationContent() {
     };
 
     fetchOrder();
-  }, [orderId]);
+  }, [orderId, firebaseUser, authLoading]);
 
   /* Loading State */
-  if (loading) {
+  if (loading || authLoading) {
     return (
-      <main className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow flex flex-col items-center justify-center min-h-[500px]">
+      <div className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow flex flex-col items-center justify-center min-h-[500px]">
         <Icon name="sync" className="text-4xl animate-spin text-primary-container" />
         <p className="mt-4 font-bold text-sm tracking-widest text-secondary uppercase">
           Loading your order...
         </p>
-      </main>
+      </div>
+    );
+  }
+
+  if (requiresAuth) {
+    return (
+      <div className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow flex items-center justify-center min-h-[500px]">
+        <div className="border-2 border-on-surface bg-surface p-12 max-w-[500px] text-center shadow-[4px_4px_0px_0px_var(--color-on-surface)]">
+          <Icon name="lock" className="text-5xl text-primary-container mb-4" />
+          <h2 className="font-headline-md text-2xl font-black uppercase tracking-tight text-on-surface mb-2">
+            Sign In Required
+          </h2>
+          <p className="text-sm text-secondary mb-8">
+            Please sign in to your account to view your official order receipt.
+          </p>
+          <Link
+            href={`/login?redirect=${encodeURIComponent(`/order-confirmation?id=${orderId || ''}`)}`}
+            className="inline-block px-8 py-3 bg-primary-container text-on-primary-container font-bold text-xs uppercase tracking-wider border-2 border-on-surface shadow-[4px_4px_0px_0px_var(--color-on-surface)] hover:-translate-y-1 hover:shadow-[6px_6px_0px_0px_var(--color-on-surface)] active:scale-95 active:translate-y-0.5 transition-all"
+          >
+            Sign In
+          </Link>
+        </div>
+      </div>
     );
   }
 
   /* Error / Not Found State */
   if (error || !order) {
     return (
-      <main className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow flex items-center justify-center min-h-[500px]">
+      <div className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow flex items-center justify-center min-h-[500px]">
         <div className="border-2 border-on-surface bg-surface p-12 max-w-[500px] text-center shadow-[4px_4px_0px_0px_var(--color-on-surface)]">
           <Icon name="error" className="text-5xl text-error mb-4" />
           <h2 className="font-headline-md text-2xl font-black uppercase tracking-tight text-on-surface mb-2">
@@ -114,7 +156,7 @@ function OrderConfirmationContent() {
             Browse Products
           </Link>
         </div>
-      </main>
+      </div>
     );
   }
 
@@ -131,7 +173,7 @@ function OrderConfirmationContent() {
   };
 
   return (
-    <main className="max-w-[1440px] mx-auto px-4 md:px-16 py-12 flex-grow flex items-center justify-center min-h-[600px]">
+    <div className="max-w-[1440px] mx-auto px-4 md:px-16 py-12 flex-grow flex items-center justify-center min-h-[600px] w-full">
       <div className="relative w-full max-w-[760px]">
         {/* Confetti decorations (hidden during print) */}
         <div className="print:hidden">
@@ -173,12 +215,19 @@ function OrderConfirmationContent() {
 
               {/* Status Badge & Print CTA */}
               <div className="flex items-center gap-3">
-                <span className={`inline-flex items-center px-3 py-1 border border-on-surface text-xs font-black uppercase tracking-wider ${
+                <span className={`inline-flex items-center gap-1 px-3 py-1 border border-on-surface text-xs font-black uppercase tracking-wider ${
                   order.status === 'paid' 
                     ? 'bg-green-100 text-green-800' 
                     : 'bg-amber-100 text-amber-800'
                 }`}>
-                  {order.status === 'paid' ? 'Paid ✓' : 'Payment Pending'}
+                  {order.status === 'paid' ? (
+                    <>
+                      <Icon name="check" className="text-xs" />
+                      Paid
+                    </>
+                  ) : (
+                    'Payment Pending'
+                  )}
                 </span>
 
                 <button
@@ -328,7 +377,7 @@ function OrderConfirmationContent() {
           }
         }
       `}</style>
-    </main>
+    </div>
   );
 }
 
@@ -336,12 +385,12 @@ export default function OrderConfirmationPage() {
   return (
     <Suspense
       fallback={
-        <main className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow flex flex-col items-center justify-center min-h-[500px]">
+        <div className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow flex flex-col items-center justify-center min-h-[500px]">
           <Icon name="sync" className="text-4xl animate-spin text-primary-container" />
           <p className="mt-4 font-bold text-sm tracking-widest text-secondary uppercase">
             Loading...
           </p>
-        </main>
+        </div>
       }
     >
       <OrderConfirmationContent />

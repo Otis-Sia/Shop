@@ -106,7 +106,54 @@ CREATE TABLE IF NOT EXISTS products (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
-ALTER TABLE products ADD CONSTRAINT unique_sku UNIQUE (sku);
+DO $$
+DECLARE
+    dup RECORD;
+    suffix INTEGER;
+    candidate VARCHAR(100);
+    base_sku VARCHAR(90);
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'unique_sku' AND conrelid = 'products'::regclass
+    ) THEN
+        -- Normalize blank SKUs to NULL and trim surrounding whitespace
+        UPDATE products
+        SET sku = NULL
+        WHERE sku IS NOT NULL AND BTRIM(sku) = '';
+
+        UPDATE products
+        SET sku = BTRIM(sku)
+        WHERE sku IS NOT NULL AND sku <> BTRIM(sku);
+
+        -- Keep the earliest row's SKU and assign unique suffixed SKUs to duplicates
+        FOR dup IN (
+            SELECT id, sku
+            FROM (
+                SELECT
+                    id,
+                    sku,
+                    ROW_NUMBER() OVER (PARTITION BY sku ORDER BY created_at ASC NULLS LAST, id ASC) AS rn
+                FROM products
+                WHERE sku IS NOT NULL
+            ) ranked
+            WHERE rn > 1
+        ) LOOP
+            suffix := 2;
+            base_sku := LEFT(dup.sku, 90);
+            LOOP
+                candidate := base_sku || '-' || suffix::TEXT;
+                EXIT WHEN NOT EXISTS (SELECT 1 FROM products WHERE sku = candidate);
+                suffix := suffix + 1;
+            END LOOP;
+
+            UPDATE products
+            SET sku = candidate
+            WHERE id = dup.id;
+        END LOOP;
+
+        ALTER TABLE products ADD CONSTRAINT unique_sku UNIQUE (sku);
+    END IF;
+END $$;
 
 -- 3. Product Variants Table
 CREATE TABLE IF NOT EXISTS product_variants (
@@ -389,7 +436,9 @@ DO $$ BEGIN
     FOR EACH ROW EXECUTE FUNCTION update_product_analytics_score();
 
     DROP TRIGGER IF EXISTS update_product_analytics_modtime ON product_analytics;
-    CREATE TRIGGER update_product_analytics_modtime BEFORE UPDATE ON product_analytics FOR EACH ROW EXECUTE FUNCTION update_modified_column();
+
+    DROP TRIGGER IF EXISTS update_ai_fills_modtime ON ai_fills;
+    CREATE TRIGGER update_ai_fills_modtime BEFORE UPDATE ON ai_fills FOR EACH ROW EXECUTE FUNCTION update_modified_column();
 
     DROP TRIGGER IF EXISTS update_suppliers_modtime ON suppliers;
     CREATE TRIGGER update_suppliers_modtime BEFORE UPDATE ON suppliers FOR EACH ROW EXECUTE FUNCTION update_modified_column();
@@ -415,6 +464,8 @@ ALTER TABLE drafts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE product_templates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE product_analytics ENABLE ROW LEVEL SECURITY;
 ALTER TABLE suppliers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pesapal_ipn_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ai_fills ENABLE ROW LEVEL SECURITY;
 
 -- Public Read Policies (Allow frontend public anon clients to read catalog & categories)
 DO $$ BEGIN
@@ -501,7 +552,8 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 GRANT SELECT ON TABLE product_analytics TO anon, authenticated;
 GRANT ALL ON TABLE product_analytics TO service_role;
 GRANT EXECUTE ON FUNCTION calculate_product_popularity_score(INTEGER, INTEGER, INTEGER, INTEGER) TO anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION track_product_event(VARCHAR, VARCHAR, INTEGER) TO anon, authenticated, service_role;
+REVOKE EXECUTE ON FUNCTION track_product_event(VARCHAR, VARCHAR, INTEGER) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION track_product_event(VARCHAR, VARCHAR, INTEGER) TO service_role;
 
 -- Note: All authenticated mutations (checkout, order updates, merchant product creation, user profile updates)
 -- are executed server-side via Next.js Route Handlers using the Supabase Service Role Key after verifying the
@@ -525,10 +577,22 @@ ALTER TABLE products ADD COLUMN IF NOT EXISTS stock_quantity INTEGER DEFAULT 0;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS attributes JSONB DEFAULT '[]'::jsonb;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS has_variants BOOLEAN DEFAULT false;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS media JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS seo JSONB DEFAULT '{}'::jsonb;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS shipping JSONB;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS service JSONB;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS download_url TEXT;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS weight DECIMAL(10, 2);
 ALTER TABLE products ADD COLUMN IF NOT EXISTS weight_unit VARCHAR(10) DEFAULT 'kg';
 ALTER TABLE products ADD COLUMN IF NOT EXISTS published_at TIMESTAMP WITH TIME ZONE;
 ALTER TABLE products ALTER COLUMN currency SET DEFAULT 'KES';
+ALTER TABLE products ALTER COLUMN video_url TYPE TEXT;
+
+-- Alter existing users & system_categories tables for full schema parity
+ALTER TABLE users ADD COLUMN IF NOT EXISTS offering_type VARCHAR(50) DEFAULT 'goods';
+ALTER TABLE users ALTER COLUMN logo_url TYPE TEXT;
+ALTER TABLE users ALTER COLUMN banner_url TYPE TEXT;
+ALTER TABLE system_categories ADD COLUMN IF NOT EXISTS type VARCHAR(50) DEFAULT 'goods';
+ALTER TABLE product_variants ALTER COLUMN image_url TYPE TEXT;
 
 -- Alter existing product_variants table
 ALTER TABLE product_variants ADD COLUMN IF NOT EXISTS name VARCHAR(255);
@@ -553,15 +617,6 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_method VARCHAR(50) DEFAULT '
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_reference VARCHAR(255);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS pesapal_tracking_id VARCHAR(255);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_status VARCHAR(50) DEFAULT 'pending';
-
-CREATE TABLE IF NOT EXISTS pesapal_ipn_logs (
-    id VARCHAR(255) PRIMARY KEY,
-    order_tracking_id VARCHAR(255) NOT NULL,
-    order_merchant_reference VARCHAR(255),
-    ipn_status VARCHAR(50),
-    payload JSONB DEFAULT '{}'::jsonb,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-);
 
 CREATE INDEX IF NOT EXISTS idx_checkouts_tracking_id ON checkouts(pesapal_tracking_id);
 CREATE INDEX IF NOT EXISTS idx_orders_checkout_id ON orders(checkout_id);
@@ -616,5 +671,9 @@ CREATE TABLE IF NOT EXISTS mpesa_c2b_transactions (
 CREATE INDEX IF NOT EXISTS idx_c2b_trans_id ON mpesa_c2b_transactions(trans_id);
 CREATE INDEX IF NOT EXISTS idx_c2b_bill_ref ON mpesa_c2b_transactions(bill_ref_number);
 CREATE INDEX IF NOT EXISTS idx_c2b_msisdn ON mpesa_c2b_transactions(msisdn);
+
+-- Enable RLS on M-Pesa financial audit tables (service_role only)
+ALTER TABLE mpesa_transaction_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mpesa_c2b_transactions ENABLE ROW LEVEL SECURITY;
 
 

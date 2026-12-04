@@ -15,28 +15,44 @@ if (hasUpstashKeys) {
   });
 
   ratelimit = new Ratelimit({
-    redis: redis,
-    limiter: Ratelimit.slidingWindow(10, '10 s'),
+    redis,
+    limiter: Ratelimit.slidingWindow(60, '10 s'),
     analytics: true,
   });
 }
 
+// External payment/catalog webhook routes authenticate via HMAC/secrets and must not be dropped by IP rate limits
+const WEBHOOK_EXEMPT_PATHS = [
+  '/api/mpesa/callback',
+  '/api/mpesa/c2b/confirmation',
+  '/api/mpesa/c2b/validation',
+  '/api/pesapal/ipn',
+  '/api/meta/webhook',
+];
+
 export async function middleware(request: NextRequest) {
-  if (request.nextUrl.pathname === '/api/upload' && request.method === 'PUT') {
+  const pathname = request.nextUrl.pathname;
+
+  if (pathname === '/api/upload' && request.method === 'PUT') {
     return NextResponse.next();
   }
 
-  // If the Upstash keys are missing, bypass rate limiting.
-  // This failsafe ensures the app doesn't crash during development or setup.
+  if (WEBHOOK_EXEMPT_PATHS.some((prefix) => pathname.startsWith(prefix))) {
+    return NextResponse.next();
+  }
+
+  // If the Upstash keys are missing, bypass rate limiting cleanly
   if (!ratelimit) {
     return NextResponse.next();
   }
 
-  // Identify the user by IP address
-  const ip = request.headers.get('x-forwarded-for') || '127.0.0.1';
+  // Prefer Cloudflare's authoritative client IP header, falling back to first X-Forwarded-For IP
+  const cfIp = request.headers.get('cf-connecting-ip')?.trim();
+  const forwardedIp = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+  const ip = cfIp || forwardedIp || '127.0.0.1';
 
   try {
-    const { success, pending, limit, reset, remaining } = await ratelimit.limit(ip);
+    const { success, limit, reset, remaining } = await ratelimit.limit(ip);
 
     if (!success) {
       return new NextResponse('Too Many Requests', {
@@ -53,10 +69,9 @@ export async function middleware(request: NextRequest) {
     response.headers.set('X-RateLimit-Limit', limit.toString());
     response.headers.set('X-RateLimit-Remaining', remaining.toString());
     response.headers.set('X-RateLimit-Reset', reset.toString());
-    
+
     return response;
   } catch (error) {
-    // If rate limiting fails (e.g. redis is down), fail open so requests can pass
     console.error('Rate limiting error:', error);
     return NextResponse.next();
   }

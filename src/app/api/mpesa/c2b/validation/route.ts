@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getServiceSupabase } from '@/lib/supabase/server';
+import { constantTimeEqual, isSafeReferenceId, readRuntimeEnv } from '@/lib/server/auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,26 +10,37 @@ export const dynamic = 'force-dynamic';
  */
 export async function POST(request: Request) {
   try {
-    const configuredSecret = process.env.DARAJA_CALLBACK_SECRET;
+    const configuredSecret = readRuntimeEnv('DARAJA_CALLBACK_SECRET');
     if (configuredSecret) {
       const url = new URL(request.url);
-      const incomingSecret = url.searchParams.get('secret') || request.headers.get('x-callback-secret');
-      if (incomingSecret !== configuredSecret) {
+      const incomingSecret =
+        url.searchParams.get('secret') || request.headers.get('x-callback-secret') || '';
+      if (!incomingSecret || !constantTimeEqual(incomingSecret, configuredSecret)) {
         console.warn('Unauthorized C2B validation attempt.');
         return NextResponse.json({ ResultCode: 'C2B00016', ResultDesc: 'Unauthorized' }, { status: 401 });
       }
+    } else if (process.env.NODE_ENV === 'production') {
+      console.error('DARAJA_CALLBACK_SECRET is not configured in production.');
+      return NextResponse.json({ ResultCode: 'C2B00016', ResultDesc: 'Webhook secret not configured' }, { status: 503 });
     }
 
     const payload = await request.json();
     const { BillRefNumber, TransAmount } = payload || {};
 
-    const isStrict = process.env.DARAJA_C2B_STRICT_VALIDATION === 'true';
+    const isStrict = readRuntimeEnv('DARAJA_C2B_STRICT_VALIDATION') === 'true';
 
     if (isStrict && BillRefNumber) {
-      const supabase = getServiceSupabase();
       const sanitizedRef = String(BillRefNumber).trim();
+      if (!isSafeReferenceId(sanitizedRef)) {
+        return NextResponse.json({
+          ResultCode: 'C2B00012',
+          ResultDesc: 'Invalid Account Reference',
+        });
+      }
 
-      // Check if reference matches an existing pending checkout or order
+      const supabase = getServiceSupabase();
+      const paidAmount = Number(TransAmount || 0);
+
       const { data: checkout } = await supabase
         .from('checkouts')
         .select('id, payment_status, total_amount')
@@ -36,7 +48,6 @@ export async function POST(request: Request) {
         .maybeSingle();
 
       if (!checkout) {
-        // Also check orders
         const { data: order } = await supabase
           .from('orders')
           .select('id, payment_status, total_amount')
@@ -56,22 +67,38 @@ export async function POST(request: Request) {
             ResultDesc: 'Order already paid',
           });
         }
-      } else if (checkout.payment_status === 'completed') {
-        return NextResponse.json({
-          ResultCode: 'C2B00013',
-          ResultDesc: 'Checkout already paid',
-        });
+
+        const expectedOrderAmount = Number(order.total_amount || 0);
+        if (paidAmount + 1 < expectedOrderAmount) {
+          return NextResponse.json({
+            ResultCode: 'C2B00013',
+            ResultDesc: 'Invalid Amount: Paid amount is less than order total',
+          });
+        }
+      } else {
+        if (checkout.payment_status === 'completed') {
+          return NextResponse.json({
+            ResultCode: 'C2B00013',
+            ResultDesc: 'Checkout already paid',
+          });
+        }
+
+        const expectedCheckoutAmount = Number(checkout.total_amount || 0);
+        if (paidAmount + 1 < expectedCheckoutAmount) {
+          return NextResponse.json({
+            ResultCode: 'C2B00013',
+            ResultDesc: 'Invalid Amount: Paid amount is less than checkout total',
+          });
+        }
       }
     }
 
-    // Default: Accept transaction
     return NextResponse.json({
       ResultCode: 0,
       ResultDesc: 'Accepted',
     });
   } catch (error: any) {
     console.error('Error handling C2B validation:', error);
-    // In event of server error, accept to avoid customer being blocked or return standard response
     return NextResponse.json({
       ResultCode: 0,
       ResultDesc: 'Accepted with warning',

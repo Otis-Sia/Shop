@@ -1,4 +1,5 @@
 import * as jose from 'jose';
+import { readRuntimeEnv } from '@/lib/server/auth';
 
 // Cache for Google's public certificates
 let cachedPublicKeys: Record<string, string> | null = null;
@@ -6,9 +7,9 @@ let keysExpiryTime = 0;
 const cachedCryptoKeys = new Map<string, CryptoKey>();
 
 // Fetch Google's public keys with in-memory TTL caching
-const getGooglePublicKeys = async (): Promise<Record<string, string>> => {
+const getGooglePublicKeys = async (forceRefresh = false): Promise<Record<string, string>> => {
   const now = Date.now();
-  if (cachedPublicKeys && now < keysExpiryTime) {
+  if (!forceRefresh && cachedPublicKeys && now < keysExpiryTime) {
     return cachedPublicKeys;
   }
 
@@ -48,7 +49,8 @@ const importPublicKey = async (kid: string, pem: string): Promise<CryptoKey> => 
 };
 
 export const verifyIdToken = async (token: string) => {
-  const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID;
+  const projectId =
+    readRuntimeEnv('NEXT_PUBLIC_FIREBASE_PROJECT_ID') || readRuntimeEnv('FIREBASE_PROJECT_ID');
   if (!projectId) {
     throw new Error('Firebase Project ID is not configured.');
   }
@@ -60,9 +62,14 @@ export const verifyIdToken = async (token: string) => {
     throw new Error('No kid found in token header.');
   }
 
-  // Fetch public keys
-  const publicKeys = await getGooglePublicKeys();
-  const publicKeyPem = publicKeys[kid];
+  // Fetch public keys; force-refresh once if Google rotated keys before cache TTL expired
+  let publicKeys = await getGooglePublicKeys();
+  let publicKeyPem = publicKeys[kid];
+
+  if (!publicKeyPem) {
+    publicKeys = await getGooglePublicKeys(true);
+    publicKeyPem = publicKeys[kid];
+  }
 
   if (!publicKeyPem) {
     throw new Error('Public key not found for the given kid.');

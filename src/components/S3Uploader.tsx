@@ -49,7 +49,8 @@ export default function S3Uploader({ onUploadSuccess, label = 'Upload File', cla
       });
 
       if (!response.ok) {
-        throw new Error('Failed to get pre-signed URL. Check your Cloudflare R2 storage configuration.');
+        const errData = await response.json().catch(() => null);
+        throw new Error(errData?.error || 'Failed to get pre-signed URL. Check your Cloudflare R2 storage configuration.');
       }
 
       const { signedUrl, fileUrl } = await response.json();
@@ -64,7 +65,8 @@ export default function S3Uploader({ onUploadSuccess, label = 'Upload File', cla
       });
 
       if (!uploadResponse.ok) {
-        throw new Error('Failed to upload file to storage.');
+        const uploadErr = await uploadResponse.json().catch(() => null);
+        throw new Error(uploadErr?.error || 'Failed to upload file to storage.');
       }
 
       // 3. Success! Set the uploaded URL
@@ -100,6 +102,7 @@ export default function S3Uploader({ onUploadSuccess, label = 'Upload File', cla
           </div>
           <input
             type="file"
+            accept="image/jpeg,image/png,image/webp"
             className="hidden"
             onChange={handleFileChange}
             disabled={uploading}

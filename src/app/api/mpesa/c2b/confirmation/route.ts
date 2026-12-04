@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getServiceSupabase } from '@/lib/supabase/server';
+import { constantTimeEqual, isSafeReferenceId, readRuntimeEnv } from '@/lib/server/auth';
+import { deductStockForPaidOrders } from '@/lib/server/inventory';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,14 +11,18 @@ export const dynamic = 'force-dynamic';
  */
 export async function POST(request: Request) {
   try {
-    const configuredSecret = process.env.DARAJA_CALLBACK_SECRET;
+    const configuredSecret = readRuntimeEnv('DARAJA_CALLBACK_SECRET');
     if (configuredSecret) {
       const url = new URL(request.url);
-      const incomingSecret = url.searchParams.get('secret') || request.headers.get('x-callback-secret');
-      if (incomingSecret !== configuredSecret) {
+      const incomingSecret =
+        url.searchParams.get('secret') || request.headers.get('x-callback-secret') || '';
+      if (!incomingSecret || !constantTimeEqual(incomingSecret, configuredSecret)) {
         console.warn('Unauthorized C2B confirmation attempt.');
         return NextResponse.json({ ResultCode: 1, ResultDesc: 'Unauthorized' }, { status: 401 });
       }
+    } else if (process.env.NODE_ENV === 'production') {
+      console.error('DARAJA_CALLBACK_SECRET is not configured in production.');
+      return NextResponse.json({ ResultCode: 1, ResultDesc: 'Webhook secret not configured' }, { status: 503 });
     }
 
     const payload = await request.json();
@@ -40,6 +46,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ ResultCode: 1, ResultDesc: 'Missing TransID' }, { status: 400 });
     }
 
+    const paidAmount = TransAmount ? Number(TransAmount) : 0;
     const supabase = getServiceSupabase();
     const timestamp = new Date().toISOString();
 
@@ -51,7 +58,7 @@ export async function POST(request: Request) {
         transaction_type: TransactionType || null,
         trans_id: TransID,
         trans_time: TransTime ? String(TransTime) : null,
-        trans_amount: TransAmount ? Number(TransAmount) : 0,
+        trans_amount: Number.isFinite(paidAmount) ? paidAmount : 0,
         business_short_code: BusinessShortCode ? String(BusinessShortCode) : null,
         bill_ref_number: BillRefNumber ? String(BillRefNumber) : null,
         invoice_number: InvoiceNumber ? String(InvoiceNumber) : null,
@@ -71,63 +78,86 @@ export async function POST(request: Request) {
       console.error('Error logging C2B transaction:', insertErr);
     }
 
-    // 2. Reconcile with pending checkouts or orders if BillRefNumber matches
+    // 2. Reconcile with pending checkouts or orders if BillRefNumber matches & paidAmount >= total
     const ref = BillRefNumber ? String(BillRefNumber).trim() : '';
-    if (ref) {
-      // Check checkouts
-      const { data: updatedCheckout } = await supabase
+    if (ref && isSafeReferenceId(ref)) {
+      let { data: checkout } = await supabase
         .from('checkouts')
-        .update({
-          payment_status: 'completed',
-          status: 'completed',
-          mpesa_receipt_number: TransID,
-          updated_at: timestamp,
-        })
-        .or(`id.eq.${ref},payment_reference.eq.${ref}`)
-        .select('id');
+        .select('id, total_amount, payment_status')
+        .eq('id', ref)
+        .maybeSingle();
 
-      // Update matching orders
-      const { data: updatedOrders } = await supabase
-        .from('orders')
-        .update({
-          payment_status: 'completed',
-          status: 'paid',
-          mpesa_receipt_number: TransID,
-          updated_at: timestamp,
-        })
-        .or(`checkout_id.eq.${ref},id.eq.${ref},payment_reference.eq.${ref}`)
-        .select('items');
+      if (!checkout) {
+        const { data: byRef } = await supabase
+          .from('checkouts')
+          .select('id, total_amount, payment_status')
+          .eq('payment_reference', ref)
+          .maybeSingle();
+        checkout = byRef;
+      }
 
-      // Deduct stock if orders were matched and paid
-      if (updatedOrders && updatedOrders.length > 0) {
-        for (const ord of updatedOrders) {
-          try {
-            const orderItems = typeof ord.items === 'string' ? JSON.parse(ord.items) : (ord.items || []);
-            for (const item of orderItems) {
-              if (item.productId && item.quantity) {
-                const { data: prod } = await supabase
-                  .from('products')
-                  .select('id, stock, track_inventory')
-                  .eq('id', item.productId.toString())
-                  .maybeSingle();
+      if (checkout) {
+        const expectedTotal = Number(checkout.total_amount || 0);
+        if (paidAmount + 1 >= expectedTotal) {
+          await supabase
+            .from('checkouts')
+            .update({
+              payment_status: 'completed',
+              status: 'completed',
+              mpesa_receipt_number: TransID,
+              updated_at: timestamp,
+            })
+            .eq('id', checkout.id)
+            .neq('payment_status', 'completed');
 
-                if (prod && prod.track_inventory && prod.stock !== null && prod.stock !== undefined) {
-                  const newStock = Math.max(0, Number(prod.stock) - Number(item.quantity));
-                  await supabase
-                    .from('products')
-                    .update({ stock: newStock, updated_at: timestamp })
-                    .eq('id', prod.id);
-                }
-              }
-            }
-          } catch (stockErr) {
-            console.error('Error deducting stock on C2B confirmation:', stockErr);
+          const { data: updatedOrders } = await supabase
+            .from('orders')
+            .update({
+              payment_status: 'completed',
+              status: 'paid',
+              mpesa_receipt_number: TransID,
+              updated_at: timestamp,
+            })
+            .eq('checkout_id', checkout.id)
+            .neq('payment_status', 'completed')
+            .select('items, user_id');
+
+          if (updatedOrders && updatedOrders.length > 0) {
+            await deductStockForPaidOrders(updatedOrders, timestamp);
+          }
+        } else {
+          console.warn(
+            `C2B payment underpayment for checkout ${checkout.id}: paid=${paidAmount}, expected=${expectedTotal}`
+          );
+        }
+      } else {
+        // Fallback: direct order ID lookup
+        const { data: order } = await supabase
+          .from('orders')
+          .select('id, total_amount, payment_status')
+          .eq('id', ref)
+          .maybeSingle();
+
+        if (order && paidAmount + 1 >= Number(order.total_amount || 0)) {
+          const { data: updatedOrders } = await supabase
+            .from('orders')
+            .update({
+              payment_status: 'completed',
+              status: 'paid',
+              mpesa_receipt_number: TransID,
+              updated_at: timestamp,
+            })
+            .eq('id', order.id)
+            .neq('payment_status', 'completed')
+            .select('items, user_id');
+
+          if (updatedOrders && updatedOrders.length > 0) {
+            await deductStockForPaidOrders(updatedOrders, timestamp);
           }
         }
       }
     }
 
-    // Standard Safaricom Daraja acknowledgment
     return NextResponse.json({
       ResultCode: 0,
       ResultDesc: 'Confirmation received successfully',

@@ -1,38 +1,30 @@
 import { NextResponse } from 'next/server';
-import { verifyIdToken } from '@/lib/firebase-auth-edge';
 import { getServiceSupabase } from '@/lib/supabase/server';
+import { requireRole } from '@/lib/server/auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
   try {
-    const authHeader = request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return NextResponse.json({ data: null });
-    }
+    const roleCheck = await requireRole(request, ['admin', 'merchant']);
+    if (roleCheck.error) return roleCheck.error;
 
-    const token = authHeader.split('Bearer ')[1];
-    let decoded;
-    try {
-      decoded = await verifyIdToken(token);
-    } catch {
-      return NextResponse.json({ data: null });
-    }
-
-    const uid = decoded.sub;
+    const uid = roleCheck.auth.uid;
     const supabase = getServiceSupabase();
 
     const { data, error } = await supabase
       .from('ai_fills')
       .select('*')
       .eq('merchant_id', uid)
+      .order('updated_at', { ascending: false })
+      .limit(1)
       .maybeSingle();
 
     if (error) throw error;
 
     return NextResponse.json({ data: data || null });
   } catch (error: any) {
-    console.error('Error in GET /api/ai-fills/auto-save:', error);
+    console.error('Error in GET /api/ai-fills/latest:', error);
     return NextResponse.json({ error: error.message || 'Failed to fetch auto-fill data' }, { status: 500 });
   }
 }

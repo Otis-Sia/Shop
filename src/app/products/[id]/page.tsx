@@ -1,6 +1,7 @@
 import { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { getProduct } from '@/lib/api/products';
+import { getServerProduct } from '@/lib/server/products';
+import { resolveEffectiveUnitPrice } from '@/lib/pricing/resolve-price';
 import ProductDetailClient from './ProductDetailClient';
 
 export const dynamic = 'force-dynamic';
@@ -11,7 +12,7 @@ interface PageProps {
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const { id } = await params;
-  const product = await getProduct(id);
+  const product = await getServerProduct(id);
 
   if (!product) {
     return {
@@ -24,8 +25,9 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const description =
     product.shortDescription ||
     (product.description ? product.description.slice(0, 160) : 'Premium product available on JUJ4.');
-  const canonicalUrl = `https://juj4.cepine.com/products/${id}`;
-  const imageUrl = product.image_url || 'https://juj4.cepine.com/Logo.svg';
+  const canonicalUrl = `https://juj4.cepine.com/products/${encodeURIComponent(id)}`;
+  const imageUrl =
+    product.image_url || product.additional_images?.[0] || 'https://juj4.cepine.com/Logo.svg';
 
   return {
     title,
@@ -60,11 +62,26 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
 
 export default async function ProductDetailPage({ params }: PageProps) {
   const { id } = await params;
-  const product = await getProduct(id);
+  const product = await getServerProduct(id);
 
   if (!product) {
     notFound();
   }
+
+  const priceInfo = resolveEffectiveUnitPrice({
+    price: product.price,
+    salePrice: product.salePrice,
+    saleStartDate: product.saleStartDate,
+    saleEndDate: product.saleEndDate,
+    discount: product.discount,
+  });
+
+  const isInStock =
+    product.trackInventory === false ||
+    Boolean(product.allowBackorders) ||
+    product.stock === undefined ||
+    product.stock === null ||
+    Number(product.stock) > 0;
 
   // Schema.org JSON-LD Structured Data
   const jsonLd = {
@@ -76,13 +93,12 @@ export default async function ProductDetailPage({ params }: PageProps) {
     sku: product.sku || String(product.id),
     offers: {
       '@type': 'Offer',
-      url: `https://juj4.cepine.com/products/${id}`,
+      url: `https://juj4.cepine.com/products/${encodeURIComponent(id)}`,
       priceCurrency: product.currency || 'KES',
-      price: product.price,
-      availability:
-        product.stock !== undefined && product.stock !== null && Number(product.stock) > 0
-          ? 'https://schema.org/InStock'
-          : 'https://schema.org/OutOfStock',
+      price: priceInfo.unitPrice,
+      availability: isInStock
+        ? 'https://schema.org/InStock'
+        : 'https://schema.org/OutOfStock',
       seller: {
         '@type': 'Organization',
         name: product.merchantName || 'JUJ4',
@@ -94,7 +110,9 @@ export default async function ProductDetailPage({ params }: PageProps) {
     <>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(jsonLd).replace(/</g, '\\u003c'),
+        }}
       />
       <ProductDetailClient initialProduct={product} productId={id} />
     </>

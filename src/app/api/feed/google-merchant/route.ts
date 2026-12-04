@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getServiceSupabase } from '@/lib/supabase/server';
-import { sanitizeCatalogImageUrls, isValidCatalogImageUrl } from '@/lib/images/catalog-images';
-import { escape } from 'querystring';
+import { sanitizeCatalogImageUrls } from '@/lib/images/catalog-images';
+import { isSaleActive } from '@/lib/pricing/resolve-price';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,7 +12,7 @@ function escapeXml(unsafe: string) {
       case '<': return '&lt;';
       case '>': return '&gt;';
       case '&': return '&amp;';
-      case '\'': return '&apos;';
+      case "'": return '&apos;';
       case '"': return '&quot;';
       default: return c;
     }
@@ -22,8 +22,8 @@ function escapeXml(unsafe: string) {
 export async function GET(req: Request) {
   try {
     const supabase = getServiceSupabase();
-    
-    // Fetch products
+
+    // Fetch non-archived products
     const { data: products, error } = await supabase
       .from('products')
       .select('*');
@@ -33,41 +33,58 @@ export async function GET(req: Request) {
       return new NextResponse('Internal Server Error', { status: 500 });
     }
 
-    // Get base URL
     const url = new URL(req.url);
     const defaultOrigin = `${url.protocol}//${url.host}`;
-    const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || (defaultOrigin.includes('localhost') ? defaultOrigin : 'https://juj4.cepine.com');
+    const baseUrl = (
+      process.env.NEXT_PUBLIC_SITE_URL ||
+      process.env.NEXT_PUBLIC_APP_URL ||
+      (defaultOrigin.includes('localhost') ? defaultOrigin : 'https://juj4.cepine.com')
+    ).replace(/\/+$/, '');
 
     let xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:g="http://base.google.com/ns/1.0">
   <channel>
-    <title>Shop Products</title>
-    <link>${baseUrl}</link>
+    <title>JUJ4 Store Products</title>
+    <link>${escapeXml(baseUrl)}</link>
     <description>Product feed for Google Merchant Center</description>
 `;
 
     if (products && products.length > 0) {
       for (const product of products) {
-        // Calculate price and sale price
-        const price = Number(product.price || 0).toFixed(2);
-        const salePrice = product.sale_price ? Number(product.sale_price).toFixed(2) : null;
-        const currency = 'KES'; // Force KES for all products 
+        if (product.status === 'archived') continue;
 
-        const link = `${baseUrl}/products/${product.id}`;
-        const rawImageUrls = product.image_urls || [];
+        const priceNum = Number(product.price || 0);
+        if (!Number.isFinite(priceNum) || priceNum <= 0) continue;
+
+        const price = priceNum.toFixed(2);
+        const salePriceNum = product.sale_price ? Number(product.sale_price) : null;
+        const hasActiveSale =
+          salePriceNum !== null &&
+          Number.isFinite(salePriceNum) &&
+          salePriceNum > 0 &&
+          salePriceNum < priceNum &&
+          isSaleActive(product.sale_start_date, product.sale_end_date);
+        const currency = 'KES';
+
+        const link = `${baseUrl}/products/${encodeURIComponent(String(product.id))}`;
+        const rawImageUrls = Array.isArray(product.image_urls) ? product.image_urls : [];
         const sanitizedImages = sanitizeCatalogImageUrls(rawImageUrls);
-        const fallbackImage = (product.image_url && isValidCatalogImageUrl(product.image_url)) ? product.image_url : '';
-        const mainImage = sanitizedImages[0] || fallbackImage;
+        const mainImage = sanitizedImages[0] || '';
+        if (!mainImage) continue;
 
-        const isTracked = product.track_inventory ?? true;
-        const inStock = !isTracked || product.stock === null || product.stock === undefined || Number(product.stock) > 0;
+        const isTracked = product.track_inventory !== false;
+        const inStock =
+          !isTracked ||
+          product.allow_backorders ||
+          product.stock === null ||
+          product.stock === undefined ||
+          Number(product.stock) > 0;
         const availability = inStock ? 'in stock' : 'out of stock';
 
-        // Basic fields
         xml += `    <item>
       <g:id>${escapeXml(String(product.id))}</g:id>
-      <g:title>${escapeXml(product.name)}</g:title>
-      <g:description>${escapeXml(product.description || product.short_description || '')}</g:description>
+      <g:title>${escapeXml(product.name || '')}</g:title>
+      <g:description>${escapeXml(product.description || product.short_description || product.name || '')}</g:description>
       <g:link>${escapeXml(link)}</g:link>
       <g:image_link>${escapeXml(mainImage)}</g:image_link>
       <g:condition>new</g:condition>
@@ -75,19 +92,20 @@ export async function GET(req: Request) {
       <g:price>${price} ${currency}</g:price>
 `;
 
-        if (salePrice && Number(salePrice) < Number(price)) {
-          xml += `      <g:sale_price>${salePrice} ${currency}</g:sale_price>\n`;
-        }
-        
-        if (product.brand && product.brand.toLowerCase() !== 'generic') {
-          xml += `      <g:brand>${escapeXml(product.brand)}</g:brand>\n`;
+        if (hasActiveSale && salePriceNum !== null) {
+          xml += `      <g:sale_price>${salePriceNum.toFixed(2)} ${currency}</g:sale_price>\n`;
         }
 
-        if (product.sku) {
-           xml += `      <g:mpn>${escapeXml(product.sku)}</g:mpn>\n`;
+        const hasValidBrand = Boolean(product.brand && product.brand.trim().toLowerCase() !== 'generic');
+        if (hasValidBrand) {
+          xml += `      <g:brand>${escapeXml(product.brand.trim())}</g:brand>\n`;
         }
 
-        // Additional images (up to 10 for Google Merchant Center)
+        const hasValidMpn = Boolean(product.sku && String(product.sku).trim());
+        if (hasValidMpn) {
+          xml += `      <g:mpn>${escapeXml(String(product.sku).trim())}</g:mpn>\n`;
+        }
+
         if (sanitizedImages.length > 1) {
           sanitizedImages.slice(1, 11).forEach((imgUrl: string) => {
             if (imgUrl) {
@@ -96,21 +114,17 @@ export async function GET(req: Request) {
           });
         }
 
-        // Shipping weight
         if (product.weight) {
           const weightUnit = product.weight_unit || 'kg';
           xml += `      <g:shipping_weight>${Number(product.weight)} ${escapeXml(weightUnit)}</g:shipping_weight>\n`;
         }
 
-        // Identifiers
-        const hasBrandOrMpn = Boolean(product.brand || product.sku);
-        xml += `      <g:identifier_exists>${hasBrandOrMpn ? 'true' : 'false'}</g:identifier_exists>\n`;
+        xml += `      <g:identifier_exists>${hasValidBrand && hasValidMpn ? 'true' : 'false'}</g:identifier_exists>\n`;
 
-        // Categories & Sets for Google Product Groups
         const category = product.category || 'General';
         const groupCategory = product.group_category || '';
         const fullProductType = groupCategory
-          ? `${escapeXml(groupCategory)} > ${escapeXml(category)}`
+          ? `${escapeXml(groupCategory)} &gt; ${escapeXml(category)}`
           : escapeXml(category);
 
         xml += `      <g:product_type>${fullProductType}</g:product_type>\n`;
@@ -128,7 +142,7 @@ export async function GET(req: Request) {
     return new NextResponse(xml, {
       status: 200,
       headers: {
-        'Content-Type': 'application/xml',
+        'Content-Type': 'application/xml; charset=utf-8',
         'Cache-Control': 's-maxage=3600, stale-while-revalidate',
       },
     });

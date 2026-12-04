@@ -86,14 +86,20 @@ export async function POST(request: Request) {
         });
       } else if (rpcError) {
         const errorMsg = String(rpcError.message || '');
-        if (errorMsg.includes('does not exist') || errorMsg.includes('not found')) {
+        const isMissingProduct =
+          errorMsg.toLowerCase().includes('product') &&
+          (errorMsg.toLowerCase().includes('does not exist') || errorMsg.toLowerCase().includes('not found'));
+        if (isMissingProduct) {
           return NextResponse.json({ error: errorMsg }, { status: 404 });
         }
-        // If other RPC error (e.g. function doesn't exist yet in Supabase), fallback to table queries below
+        // If RPC function is not yet deployed in Supabase, fall through to direct table queries below
       }
     } catch (err: any) {
       const msg = String(err?.message || '');
-      if (msg.includes('does not exist') || msg.includes('not found')) {
+      const isMissingProduct =
+        msg.toLowerCase().includes('product') &&
+        (msg.toLowerCase().includes('does not exist') || msg.toLowerCase().includes('not found'));
+      if (isMissingProduct) {
         return NextResponse.json({ error: msg }, { status: 404 });
       }
       // RPC not available, fallback to table query execution below

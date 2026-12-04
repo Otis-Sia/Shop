@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { MarketPriceResearchResult } from "@/lib/pricing/market-research";
+import { auth } from "@/lib/firebase";
 
 interface MarketPriceModalProps {
   isOpen: boolean;
@@ -19,7 +20,6 @@ export function MarketPriceModal({
   productName,
   brand = "",
   costPrice,
-  currentRegularPrice = 0,
   onApplyPrice,
 }: MarketPriceModalProps) {
   const [queryName, setQueryName] = useState(productName || "");
@@ -35,9 +35,13 @@ export function MarketPriceModal({
     setErrorMessage(null);
 
     try {
+      const token = await auth.currentUser?.getIdToken();
       const res = await fetch("/api/admin/products/market-price", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           productName: term,
           brand,

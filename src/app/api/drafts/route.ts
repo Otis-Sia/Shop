@@ -1,25 +1,15 @@
 import { NextResponse } from 'next/server';
-import { verifyIdToken } from '@/lib/firebase-auth-edge';
 import { getServiceSupabase } from '@/lib/supabase/server';
+import { requireRole } from '@/lib/server/auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
   try {
-    const authHeader = request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return NextResponse.json({ draft: null });
-    }
+    const roleCheck = await requireRole(request, ['admin', 'merchant']);
+    if (roleCheck.error) return roleCheck.error;
 
-    const token = authHeader.split('Bearer ')[1];
-    let decoded;
-    try {
-      decoded = await verifyIdToken(token);
-    } catch {
-      return NextResponse.json({ draft: null });
-    }
-
-    const uid = decoded.sub;
+    const uid = roleCheck.auth.uid;
     const supabase = getServiceSupabase();
 
     const { data: draft, error } = await supabase
@@ -31,15 +21,17 @@ export async function GET(request: Request) {
     if (error) throw error;
 
     return NextResponse.json({
-      draft: draft ? {
-        id: draft.id,
-        merchantId: draft.merchant_id,
-        editForm: typeof draft.edit_form === 'string' ? JSON.parse(draft.edit_form) : draft.edit_form,
-        isAdding: draft.is_adding,
-        editingId: draft.editing_id,
-        isQuickAdd: draft.is_quick_add,
-        updatedAt: draft.updated_at
-      } : null
+      draft: draft
+        ? {
+            id: draft.id,
+            merchantId: draft.merchant_id,
+            editForm: typeof draft.edit_form === 'string' ? JSON.parse(draft.edit_form) : draft.edit_form,
+            isAdding: draft.is_adding,
+            editingId: draft.editing_id,
+            isQuickAdd: draft.is_quick_add,
+            updatedAt: draft.updated_at,
+          }
+        : null,
     });
   } catch (error: any) {
     console.error('Error in GET /api/drafts:', error);
@@ -49,35 +41,28 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const authHeader = request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const roleCheck = await requireRole(request, ['admin', 'merchant']);
+    if (roleCheck.error) return roleCheck.error;
 
-    const token = authHeader.split('Bearer ')[1];
-    let decoded;
-    try {
-      decoded = await verifyIdToken(token);
-    } catch {
-      return NextResponse.json({ error: 'Unauthorized: Invalid token' }, { status: 401 });
-    }
-
-    const uid = decoded.sub;
+    const uid = roleCheck.auth.uid;
     const body = await request.json();
     const supabase = getServiceSupabase();
 
     const draftId = `draft_${uid}`;
     const { data, error } = await supabase
       .from('drafts')
-      .upsert({
-        id: draftId,
-        merchant_id: uid,
-        edit_form: body.editForm || {},
-        is_adding: body.isAdding !== undefined ? Boolean(body.isAdding) : true,
-        editing_id: body.editingId !== undefined && body.editingId !== null ? String(body.editingId) : null,
-        is_quick_add: Boolean(body.isQuickAdd),
-        updated_at: new Date().toISOString()
-      }, { onConflict: 'id' })
+      .upsert(
+        {
+          id: draftId,
+          merchant_id: uid,
+          edit_form: body.editForm || {},
+          is_adding: body.isAdding !== undefined ? Boolean(body.isAdding) : true,
+          editing_id: body.editingId !== undefined && body.editingId !== null ? String(body.editingId) : null,
+          is_quick_add: Boolean(body.isQuickAdd),
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' }
+      )
       .select()
       .single();
 
@@ -92,20 +77,10 @@ export async function POST(request: Request) {
 
 export async function DELETE(request: Request) {
   try {
-    const authHeader = request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const roleCheck = await requireRole(request, ['admin', 'merchant']);
+    if (roleCheck.error) return roleCheck.error;
 
-    const token = authHeader.split('Bearer ')[1];
-    let decoded;
-    try {
-      decoded = await verifyIdToken(token);
-    } catch {
-      return NextResponse.json({ error: 'Unauthorized: Invalid token' }, { status: 401 });
-    }
-
-    const uid = decoded.sub;
+    const uid = roleCheck.auth.uid;
     const supabase = getServiceSupabase();
 
     const { error } = await supabase.from('drafts').delete().eq('merchant_id', uid);

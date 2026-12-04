@@ -12,6 +12,8 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { getUserProfile } from '@/lib/api/auth';
 import { canAddToCartRole } from '@/lib/access';
 import { useToast } from '@/components/providers/ToastProvider';
+import { STORE_CONFIG } from '@/lib/config/store';
+import { resolveEffectiveUnitPrice } from '@/lib/pricing/resolve-price';
 import Icon from '@/components/Icon';
 
 export default function WishlistPage() {
@@ -49,11 +51,11 @@ export default function WishlistPage() {
         } catch (err) {
           console.error("Error fetching user profile:", err);
           setUserRole('customer');
+          fetchWishlist();
         }
       } else {
         setUserRole('guest');
-        setProducts([]);
-        setLoading(false);
+        fetchWishlist();
       }
     });
     return () => unsubscribe();
@@ -64,7 +66,6 @@ export default function WishlistPage() {
     const handleUpdate = () => fetchWishlist();
     window.addEventListener('wishlistUpdated', handleUpdate);
     return () => window.removeEventListener('wishlistUpdated', handleUpdate);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleRemove = async (productId: number) => {
@@ -100,7 +101,7 @@ export default function WishlistPage() {
   };
 
   return (
-    <main className="max-w-[1440px] mx-auto px-6 md:px-16 py-12 flex-grow">
+    <div className="max-w-[1440px] mx-auto px-6 md:px-16 py-12 flex-grow w-full">
 
       {/* Page Header */}
       <header className="mb-12">
@@ -149,9 +150,17 @@ export default function WishlistPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
             {products.map((product) => {
-              const discount = product.discount || 0;
-              const originalPrice = parseFloat(String(product.price));
-              const finalPrice = discount > 0 ? originalPrice * (1 - discount / 100) : originalPrice;
+              const priceInfo = resolveEffectiveUnitPrice({
+                price: product.price,
+                salePrice: product.salePrice,
+                saleStartDate: product.saleStartDate,
+                saleEndDate: product.saleEndDate,
+                discount: product.discount,
+              });
+              const originalPrice = priceInfo.originalPrice;
+              const finalPrice = priceInfo.unitPrice;
+              const discount = priceInfo.discountPercent;
+              const hasDiscount = priceInfo.hasDiscount;
 
               return (
                 <article
@@ -164,13 +173,13 @@ export default function WishlistPage() {
                     className="block relative overflow-hidden bg-surface-container-low border-b-2 border-on-surface aspect-[4/3]"
                   >
                     <Image
-                      src={product.image_url || 'https://via.placeholder.com/150'}
+                      src={product.image_url || STORE_CONFIG.defaultFallbackImage}
                       alt={product.name}
                       fill
                       sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
                       className="object-cover group-hover:scale-105 transition-transform duration-500"
                     />
-                    {discount > 0 && (
+                    {hasDiscount && discount > 0 && (
                       <span className="absolute top-3 right-3 bg-error-container text-on-error-container border border-error text-[10px] font-black uppercase px-2.5 py-1">
                         -{discount}%
                       </span>
@@ -208,7 +217,7 @@ export default function WishlistPage() {
                         <span className="font-headline-md text-base font-black text-on-surface">
                           Ksh {finalPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </span>
-                        {discount > 0 && (
+                        {hasDiscount && (
                           <span className="text-[10px] text-secondary line-through font-bold">
                             Ksh {originalPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </span>
@@ -222,7 +231,7 @@ export default function WishlistPage() {
                           className={`w-full py-2.5 border-2 border-on-surface bg-primary-container text-on-primary-container font-headline-md font-bold text-[10px] uppercase tracking-wider transition-all active:scale-95 shadow-[3px_3px_0px_0px_var(--color-on-surface)] active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_var(--color-on-surface)] hover:bg-amber-500 disabled:opacity-50 flex items-center justify-center gap-2 ${addedToCart[product.id] ? '!bg-green-600 !text-white' : ''}`}
                         >
                           <Icon name={addedToCart[product.id] ? 'check_circle' : 'shopping_cart'} className="text-sm" />
-                          {addingToCart[product.id] ? (addedToCart[product.id] ? 'Added ✓' : 'Adding...') : 'Add to Cart'}
+                          {addingToCart[product.id] ? (addedToCart[product.id] ? 'Added' : 'Adding...') : 'Add to Cart'}
                         </button>
                       )}
                     </div>
@@ -233,6 +242,6 @@ export default function WishlistPage() {
           </div>
         </>
       )}
-    </main>
+    </div>
   );
 }

@@ -45,14 +45,13 @@ export class SupabaseProductRepository implements ProductRepository {
     const { error } = await supabase.from("products").delete().eq("id", id);
     if (error) throw new Error(`Failed to delete product: ${error.message}`);
   }
-  async findBySku(merchantId: string, sku: string): Promise<Product | null> {
+  async findBySku(_merchantId: string, sku: string): Promise<Product | null> {
     const supabase = getServiceSupabase();
     const { data, error } = await supabase
       .from("products")
       .select("*")
-      .eq("merchant_id", merchantId)
       .eq("sku", sku)
-      .single();
+      .maybeSingle();
 
     if (error || !data) return null;
     return this.mapToDomain(data);
@@ -64,7 +63,7 @@ export class SupabaseProductRepository implements ProductRepository {
       .from("products")
       .select("*")
       .eq("slug", slug)
-      .single();
+      .maybeSingle();
 
     if (error || !data) return null;
     return this.mapToDomain(data);
@@ -73,15 +72,27 @@ export class SupabaseProductRepository implements ProductRepository {
   async save(product: Product): Promise<Product> {
     const supabase = getServiceSupabase();
 
-    // Ensure merchant_id is valid in users table
+    // Ensure merchant_id is valid in users table (fallback strictly to an admin account)
     let merchantIdToUse = product.merchantId || "admin";
     const { data: userRow } = await supabase.from('users').select('uid').eq('uid', merchantIdToUse).maybeSingle();
     if (!userRow) {
-      const { data: firstUser } = await supabase.from('users').select('uid').limit(1).maybeSingle();
-      if (firstUser) {
-        merchantIdToUse = firstUser.uid;
+      const { data: adminUser } = await supabase
+        .from('users')
+        .select('uid')
+        .eq('role', 'admin')
+        .limit(1)
+        .maybeSingle();
+      if (adminUser) {
+        merchantIdToUse = adminUser.uid;
       }
     }
+
+    const sanitizedSalePrice =
+      product.pricing?.salePrice !== undefined &&
+      product.pricing?.salePrice !== null &&
+      Number(product.pricing.salePrice) < Number(product.pricing.price || 0)
+        ? Number(product.pricing.salePrice)
+        : null;
 
     // Save Product
     const { error: productError } = await supabase
@@ -93,13 +104,13 @@ export class SupabaseProductRepository implements ProductRepository {
         name: product.name,
         slug: product.slug,
         description: product.description,
-        short_description: product.shortDescription,
-        sku: product.sku,
+        short_description: product.shortDescription?.slice(0, 500),
+        sku: product.sku?.trim() || null,
         status: product.status,
         category_ids: product.categoryIds,
         tags: product.tags,
         brand: product.brand,
-        features: product.features,
+        features: product.features ?? [],
         supplier_name: product.supplierName,
         pricing: product.pricing,
         inventory: product.inventory,
@@ -114,9 +125,11 @@ export class SupabaseProductRepository implements ProductRepository {
         
         // Sync flat SQL columns for backward and cross-compatibility
         price: product.pricing?.price || 0,
-        sale_price: product.pricing?.salePrice ?? product.pricing?.compareAtPrice ?? null,
+        sale_price: sanitizedSalePrice,
         cost_price: product.pricing?.costPrice ?? null,
         currency: product.pricing?.currency || 'KES',
+        track_inventory: product.inventory?.trackInventory ?? false,
+        allow_backorders: product.inventory?.allowBackorder ?? false,
         stock: product.stockQuantity || 0,
         category: product.categoryIds?.[0] || 'General',
         country_of_origin: product.shipping?.countryOfOrigin || 'Kenya',
@@ -131,7 +144,7 @@ export class SupabaseProductRepository implements ProductRepository {
 
     if (productError) throw new Error(`Failed to save product: ${productError.message}`);
 
-    // Save Variants
+    // Save Variants & prune removed variants
     if (product.variants && product.variants.length > 0) {
       const fallbackPrice = Number(product.pricing?.price ?? 0);
       const seenSkus = new Set<string>();
@@ -176,11 +189,26 @@ export class SupabaseProductRepository implements ProductRepository {
         };
       });
 
+      const keepIds = variantsToUpsert.map((v) => v.id);
+      const { data: existingVariants } = await supabase
+        .from("product_variants")
+        .select("id")
+        .eq("product_id", product.id);
+      const staleIds = (existingVariants || [])
+        .map((row: any) => row.id)
+        .filter((vid: string) => !keepIds.includes(vid));
+      if (staleIds.length > 0) {
+        await supabase.from("product_variants").delete().in("id", staleIds);
+      }
+
       const { error: variantError } = await supabase
         .from("product_variants")
         .upsert(variantsToUpsert);
 
       if (variantError) throw new Error(`Failed to save variants: ${variantError.message}`);
+    } else {
+      // Remove any previously attached variants when product no longer has variants
+      await supabase.from("product_variants").delete().eq("product_id", product.id);
     }
 
     return product;
@@ -295,14 +323,19 @@ export class ProductService {
     }
     if (attempt > 0) slug = `${slug}-${attempt}`;
 
-    // 2. Build variants with generated ids, defaulting one variant if needed
+    // 2. Build variants with generated ids, preserving name/color/size/imageUrl/salePrice
     const defaultPrice = input.pricing?.price !== undefined && input.pricing?.price !== null ? Number(input.pricing.price) : 0;
     const variants: ProductVariant[] = (input.variants ?? []).map((v) => ({
       id: randomUUID(),
+      name: v.name,
+      color: v.color,
+      size: v.size,
+      imageUrl: v.imageUrl,
       sku: v.sku,
       barcode: v.barcode,
       attributes: v.attributes,
       price: v.price !== undefined && v.price !== null ? Number(v.price) : defaultPrice,
+      salePrice: v.salePrice,
       compareAtPrice: v.compareAtPrice,
       costPrice: v.costPrice,
       stockQuantity: v.stockQuantity,
@@ -310,7 +343,7 @@ export class ProductService {
       dimensions: v.dimensions,
       images: v.images,
       isDefault: v.isDefault ?? false,
-      isActive: true,
+      isActive: v.isActive ?? true,
     }));
 
     if (variants.length > 0 && !variants.some((v) => v.isDefault)) {
@@ -342,6 +375,7 @@ export class ProductService {
 
       categoryIds: input.categoryIds,
       tags: input.tags ?? [],
+      features: input.features ?? [],
       brand: input.brand,
       supplierName: input.supplierName,
 
@@ -413,10 +447,15 @@ export class ProductService {
     const defaultPrice = (input.pricing?.price ?? existing.pricing?.price) !== undefined ? Number(input.pricing?.price ?? existing.pricing?.price) : 0;
     const variants: ProductVariant[] = (input.variants ?? existing.variants).map((v) => ({
       id: (v as any).id || randomUUID(),
+      name: v.name,
+      color: v.color,
+      size: v.size,
+      imageUrl: v.imageUrl,
       sku: v.sku,
       barcode: v.barcode,
       attributes: v.attributes,
       price: v.price !== undefined && v.price !== null ? Number(v.price) : defaultPrice,
+      salePrice: v.salePrice,
       compareAtPrice: v.compareAtPrice,
       costPrice: v.costPrice,
       stockQuantity: v.stockQuantity,
@@ -424,7 +463,7 @@ export class ProductService {
       dimensions: v.dimensions,
       images: v.images,
       isDefault: v.isDefault ?? false,
-      isActive: true,
+      isActive: v.isActive ?? true,
     }));
 
     if (variants.length > 0 && !variants.some((v) => v.isDefault)) {

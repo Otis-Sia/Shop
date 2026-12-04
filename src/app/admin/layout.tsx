@@ -1,16 +1,32 @@
 "use client";
 
 import { useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, usePathname } from "next/navigation";
 import { useAuth } from "@/components/providers/AuthProvider";
+import { logout } from "@/lib/api/auth";
 import Link from "next/link";
-import { Package, ShoppingCart, LayoutDashboard, Settings, Users, BarChart3 } from "lucide-react";
+import { Package, ShoppingCart, LayoutDashboard, Settings, Users, BarChart3, ExternalLink, LogOut } from "lucide-react";
+
+const NAV_ITEMS = [
+  { href: "/admin", label: "Dashboard", icon: LayoutDashboard, exact: true },
+  { href: "/admin/products", label: "Products", icon: Package, exact: false },
+  { href: "/admin/orders", label: "Orders", icon: ShoppingCart, exact: false },
+  { href: "/admin/analytics", label: "Analytics", icon: BarChart3, exact: false },
+  { href: "/admin/suppliers", label: "Suppliers", icon: Users, exact: false },
+  { href: "/admin/settings", label: "Settings", icon: Settings, exact: false },
+];
 
 export default function MerchantLayout({ children }: { children: React.ReactNode }) {
   const { firebaseUser, role, loading } = useAuth();
   const router = useRouter();
+  const pathname = usePathname();
 
   const isMerchant = role === "merchant" || role === "admin";
+
+  const handleLogout = async () => {
+    await logout();
+    router.push("/login");
+  };
 
   useEffect(() => {
     if (loading) return;
@@ -48,38 +64,50 @@ export default function MerchantLayout({ children }: { children: React.ReactNode
             MERCHANT HUB
           </h2>
         </div>
-        <nav className="p-2 md:p-4 flex flex-row md:flex-col overflow-x-auto md:space-y-4 font-body-lg font-bold hide-scrollbar">
-          <Link href="/admin" className="flex items-center gap-2 md:gap-3 p-3 hover:bg-surface hover:text-on-surface dark:hover:bg-surface-container-high dark:hover:text-primary-container rounded-lg transition-colors rounded-none shrink-0">
-            <LayoutDashboard size={20} className="md:w-6 md:h-6" />
-            <span className="text-sm md:text-base">Dashboard</span>
-          </Link>
-          <Link href="/admin/products" className="flex items-center gap-2 md:gap-3 p-3 hover:bg-surface hover:text-on-surface dark:hover:bg-surface-container-high dark:hover:text-primary-container rounded-lg transition-colors rounded-none shrink-0">
-            <Package size={20} className="md:w-6 md:h-6" />
-            <span className="text-sm md:text-base">My Products</span>
-          </Link>
-          <Link href="/admin/orders" className="flex items-center gap-2 md:gap-3 p-3 hover:bg-surface hover:text-on-surface dark:hover:bg-surface-container-high dark:hover:text-primary-container rounded-lg transition-colors rounded-none shrink-0">
-            <ShoppingCart size={20} className="md:w-6 md:h-6" />
-            <span className="text-sm md:text-base">My Orders</span>
-          </Link>
-          <Link href="/admin/analytics" className="flex items-center gap-2 md:gap-3 p-3 hover:bg-surface hover:text-on-surface dark:hover:bg-surface-container-high dark:hover:text-primary-container rounded-lg transition-colors rounded-none shrink-0">
-            <BarChart3 size={20} className="md:w-6 md:h-6" />
-            <span className="text-sm md:text-base">Analytics</span>
-          </Link>
-          <Link href="/admin/suppliers" className="flex items-center gap-2 md:gap-3 p-3 hover:bg-surface hover:text-on-surface dark:hover:bg-surface-container-high dark:hover:text-primary-container rounded-lg transition-colors rounded-none shrink-0">
-            <Users size={20} className="md:w-6 md:h-6" />
-            <span className="text-sm md:text-base">Suppliers</span>
-          </Link>
-          <Link href="/admin/settings" className="flex items-center gap-2 md:gap-3 p-3 hover:bg-surface hover:text-on-surface dark:hover:bg-surface-container-high dark:hover:text-primary-container rounded-lg transition-colors rounded-none shrink-0">
-            <Settings size={20} className="md:w-6 md:h-6" />
-            <span className="text-sm md:text-base">Settings</span>
-          </Link>
+        <nav className="p-2 md:p-4 flex flex-row md:flex-col overflow-x-auto md:space-y-2 font-body-lg font-bold hide-scrollbar flex-1">
+          {NAV_ITEMS.map(({ href, label, icon: NavIcon, exact }) => {
+            const isActive = exact ? pathname === href : pathname?.startsWith(href);
+            return (
+              <Link
+                key={href}
+                href={href}
+                aria-current={isActive ? "page" : undefined}
+                className={`flex items-center gap-2 md:gap-3 p-3 transition-colors rounded-none shrink-0 ${
+                  isActive
+                    ? "bg-primary-container text-on-primary-container font-black"
+                    : "hover:bg-surface hover:text-on-surface dark:hover:bg-surface-container-high dark:hover:text-primary-container"
+                }`}
+              >
+                <NavIcon size={20} className="md:w-6 md:h-6 shrink-0" />
+                <span className="text-sm md:text-base">{label}</span>
+              </Link>
+            );
+          })}
         </nav>
+
+        <div className="p-2 md:p-4 border-t border-surface/15 dark:border-outline/20 flex md:flex-col gap-2">
+          <Link
+            href="/"
+            className="flex items-center gap-2 md:gap-3 p-3 hover:bg-surface hover:text-on-surface dark:hover:bg-surface-container-high dark:hover:text-primary-container transition-colors rounded-none text-sm font-bold"
+          >
+            <ExternalLink size={18} className="shrink-0" />
+            <span>View Store</span>
+          </Link>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="flex items-center gap-2 md:gap-3 p-3 text-left hover:bg-error hover:text-white transition-colors rounded-none text-sm font-bold"
+          >
+            <LogOut size={18} className="shrink-0" />
+            <span>Logout</span>
+          </button>
+        </div>
       </aside>
 
       {/* Main Content Area */}
-      <main className="flex-1 overflow-auto">
+      <div className="flex-1 overflow-auto">
         {children}
-      </main>
+      </div>
     </div>
   );
 }

@@ -69,8 +69,12 @@ export async function POST(request: Request) {
     const body = await request.json();
     const { productId, rating, comment } = body;
 
-    if (!productId || !rating) {
-      return NextResponse.json({ error: 'Product ID and rating are required' }, { status: 400 });
+    const parsedRating = Number(rating);
+    if (!productId || !Number.isInteger(parsedRating) || parsedRating < 1 || parsedRating > 5) {
+      return NextResponse.json(
+        { error: 'Product ID and an integer rating between 1 and 5 are required' },
+        { status: 400 }
+      );
     }
 
     const supabase = getServiceSupabase();
@@ -82,8 +86,8 @@ export async function POST(request: Request) {
         id: reviewId,
         product_id: productId.toString(),
         user_id: uid,
-        rating: Number(rating),
-        comment: comment || '',
+        rating: parsedRating,
+        comment: typeof comment === 'string' ? comment.trim().slice(0, 2000) : '',
         created_at: new Date().toISOString()
       })
       .select()

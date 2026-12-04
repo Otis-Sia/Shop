@@ -4,7 +4,7 @@ import { STORE_CONFIG } from '@/lib/config/store';
 import NewsletterForm from '@/components/shop/NewsletterForm';
 
 export default function HomePage() {
-  const stats = { products: '500+', customers: '200+', reviews: '4.9★', countries: '30+' };
+  const stats = { products: '500+', customers: '200+', reviews: '4.9 / 5', countries: '30+' };
 
   return (
     <div className="bg-background text-on-surface">
@@ -186,7 +186,7 @@ export default function HomePage() {
             ].map((cat) => (
               <Link
                 key={cat.name}
-                href={`/products?category=${cat.name}`}
+                href={`/products?category=${encodeURIComponent(cat.name)}`}
                 className="bg-surface border-2 border-on-surface p-6 shadow-[4px_4px_0px_0px_var(--color-on-surface)] hover:-translate-y-1 hover:shadow-[6px_6px_0px_0px_var(--color-on-surface)] hover:border-primary-container transition-all flex flex-col items-center text-center group"
               >
                 <div className="w-14 h-14 bg-surface-container border-2 border-on-surface flex items-center justify-center mb-4 group-hover:bg-primary-container transition-colors">

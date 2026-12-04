@@ -316,7 +316,7 @@ export default function PrivacyPolicyPage() {
   ];
 
   return (
-    <main className="max-w-[1440px] mx-auto px-6 md:px-16 py-12 flex-grow space-y-12">
+    <div className="max-w-[1440px] mx-auto px-6 md:px-16 py-12 flex-grow space-y-12">
       <nav className="font-bold text-[10px] uppercase tracking-wider text-secondary flex items-center gap-1.5 pb-2 border-b-2 border-surface-container">
         <Link href="/" className="hover:text-on-surface">Home</Link>
         <span>/</span>
@@ -377,6 +377,6 @@ export default function PrivacyPolicyPage() {
           </div>
         </div>
       </section>
-    </main>
+    </div>
   );
 }

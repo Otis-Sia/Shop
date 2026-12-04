@@ -257,7 +257,7 @@ export default function AdminSuppliers() {
           <tbody>
             {suppliers.length === 0 ? (
               <tr>
-                <td colSpan={4} className="p-8 text-center font-bold text-secondary">
+                <td colSpan={6} className="p-8 text-center font-bold text-secondary">
                   No suppliers found.
                 </td>
               </tr>

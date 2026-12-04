@@ -1,7 +1,7 @@
 "use client";
 import { useToast } from '@/components/providers/ToastProvider';
 import { CURRENCY_CONFIG } from '@/lib/utils/currency';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { createOrder } from '@/lib/api/order';
@@ -10,6 +10,23 @@ import { getUserProfile, User } from '@/lib/api/auth';
 import { auth } from '@/lib/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import Icon from '@/components/Icon';
+import { resolveEffectiveUnitPrice } from '@/lib/pricing/resolve-price';
+
+function getCartItemUnitPrice(item: CartItem, variantIndexOverride?: number | null): number {
+  const product = item.Product;
+  if (!product) return 0;
+  const vIdx = variantIndexOverride !== undefined ? variantIndexOverride : item.selectedVariantIndex;
+  const variant =
+    vIdx !== undefined && vIdx !== null && product.variants ? product.variants[vIdx] : undefined;
+  return resolveEffectiveUnitPrice({
+    price: product.price,
+    salePrice: product.salePrice ?? (product as any).sale_price,
+    saleStartDate: product.saleStartDate ?? (product as any).sale_start_date,
+    saleEndDate: product.saleEndDate ?? (product as any).sale_end_date,
+    discount: product.discount,
+    variantPrice: variant?.price,
+  }).unitPrice;
+}
 
 export default function CheckoutPage() {
   const { showToast } = useToast();
@@ -97,12 +114,7 @@ export default function CheckoutPage() {
         const t = cart.CartItems.reduce(
           (sum: number, item: CartItem) => {
             if (!item.Product) return sum;
-            let price = parseFloat(String(item.Product.price));
-            if (item.selectedVariantIndex !== undefined && item.selectedVariantIndex !== null && item.Product.variants && item.Product.variants[item.selectedVariantIndex]) {
-              price = parseFloat(String(item.Product.variants[item.selectedVariantIndex].price));
-            }
-            const discount = item.Product.discount || 0;
-            const finalPrice = discount > 0 ? price * (1 - discount / 100) : price;
+            const finalPrice = getCartItemUnitPrice(item);
             return sum + finalPrice * item.quantity;
           },
           0
@@ -120,12 +132,25 @@ export default function CheckoutPage() {
     return () => unsubscribe();
   }, [router]);
 
-  const [paymentMethod, setPaymentMethod] = useState<'mpesa' | 'demo_card'>('mpesa');
+  const paymentMethod = 'mpesa' as const;
+  const isDarajaSandbox = process.env.NEXT_PUBLIC_DARAJA_ENV === 'sandbox';
   const [mpesaPhone, setMpesaPhone] = useState('');
   const [stkModalOpen, setStkModalOpen] = useState(false);
   const [stkStatus, setStkStatus] = useState<'initiating' | 'waiting' | 'success' | 'failed'>('initiating');
   const [stkMessage, setStkMessage] = useState('');
   const [currentCheckoutId, setCurrentCheckoutId] = useState('');
+  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const stopPolling = () => {
+    if (pollIntervalRef.current) {
+      clearInterval(pollIntervalRef.current);
+      pollIntervalRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => stopPolling();
+  }, []);
 
   // Pre-fill phone if available in profile
   useEffect(() => {
@@ -135,20 +160,25 @@ export default function CheckoutPage() {
   }, [userProfile, mpesaPhone]);
 
   const pollMpesaStatus = (checkoutId: string, checkoutRequestId?: string) => {
+    stopPolling();
     let attempts = 0;
     const maxAttempts = 24; // Poll for 2 minutes (every 5 seconds)
 
-    const interval = setInterval(async () => {
+    pollIntervalRef.current = setInterval(async () => {
       attempts++;
       try {
+        const currentUser = auth.currentUser;
+        const token = currentUser ? await currentUser.getIdToken() : '';
         const queryParam = checkoutRequestId
           ? `checkoutRequestId=${encodeURIComponent(checkoutRequestId)}`
           : `checkoutId=${encodeURIComponent(checkoutId)}`;
-        const res = await fetch(`/api/mpesa/query?${queryParam}`);
+        const res = await fetch(`/api/mpesa/query?${queryParam}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        });
         if (res.ok) {
           const data = await res.json();
           if (data.status === 'completed') {
-            clearInterval(interval);
+            stopPolling();
             try {
               await clearCart();
             } catch (clearErr) {
@@ -161,7 +191,7 @@ export default function CheckoutPage() {
             }, 1800);
             return;
           } else if (data.status === 'failed') {
-            clearInterval(interval);
+            stopPolling();
             setStkStatus('failed');
             setStkMessage(data.resultDesc || 'Payment was cancelled or failed. Please try again.');
             return;
@@ -172,7 +202,7 @@ export default function CheckoutPage() {
       }
 
       if (attempts >= maxAttempts) {
-        clearInterval(interval);
+        stopPolling();
         setStkStatus('failed');
         setStkMessage('Payment timeout. If you entered your PIN, please check your order status shortly.');
       }
@@ -211,35 +241,41 @@ export default function CheckoutPage() {
         cost: 0,
       },
       items: cartItems.map(item => {
-        let basePrice = item.Product?.price ? parseFloat(String(item.Product.price)) : 0;
         let variantName;
         let imageUrl = item.Product?.image_url || null;
+        let resolvedVariantIndex: number | null =
+          item.selectedVariantIndex !== undefined && item.selectedVariantIndex !== null
+            ? item.selectedVariantIndex
+            : null;
         let matchingVariant: any = null;
-        
+
         if (item.Product?.variants) {
-          if (item.selectedVariantIndex !== undefined && item.selectedVariantIndex !== null) {
-            matchingVariant = item.Product.variants[item.selectedVariantIndex];
-          } else {
-            matchingVariant = item.Product.variants.find((v: any) => {
+          if (resolvedVariantIndex !== null && item.Product.variants[resolvedVariantIndex]) {
+            matchingVariant = item.Product.variants[resolvedVariantIndex];
+          } else if (item.selectedColor || item.selectedSize) {
+            const idx = item.Product.variants.findIndex((v: any) => {
               const matchSize = v.size ? v.size === item.selectedSize : true;
               const matchColor = v.color ? v.color === item.selectedColor : true;
               return matchSize && matchColor;
             });
+            if (idx >= 0) {
+              resolvedVariantIndex = idx;
+              matchingVariant = item.Product.variants[idx];
+            }
           }
 
           if (matchingVariant) {
-            basePrice = parseFloat(String(matchingVariant.price));
             variantName = matchingVariant.name;
             if (matchingVariant.imageUrl) {
               imageUrl = matchingVariant.imageUrl;
             }
           }
         }
-        
-        const discount = item.Product?.discount || 0;
-        const finalPrice = discount > 0 ? basePrice * (1 - discount / 100) : basePrice;
+
+        const finalPrice = item.Product
+          ? getCartItemUnitPrice(item, resolvedVariantIndex)
+          : 0;
         const sku = matchingVariant?.sku || item.Product?.sku || null;
-        const supplierName = (item.Product as any)?.supplierName || (item.Product as any)?.supplier_name || null;
 
         return {
           productId: item.product_id.toString(),
@@ -247,12 +283,14 @@ export default function CheckoutPage() {
           price: finalPrice,
           quantity: item.quantity,
           adminId: item.Product?.adminId || 'admin',
-          variantName: variantName || null,
-          color: item.selectedColor || null,
-          size: item.selectedSize || null,
-          imageUrl: imageUrl || null,
-          sku: sku,
-          supplierName: supplierName,
+          selectedVariantIndex: resolvedVariantIndex,
+          variantName: variantName || undefined,
+          selectedColor: item.selectedColor || undefined,
+          selectedSize: item.selectedSize || undefined,
+          color: item.selectedColor || undefined,
+          size: item.selectedSize || undefined,
+          imageUrl: imageUrl || undefined,
+          sku: sku || undefined,
         };
       })
     };
@@ -262,6 +300,9 @@ export default function CheckoutPage() {
       const order = await createOrder(orderData);
       if (order) {
         const orderCheckoutId = order.checkoutId || order.id || '';
+        if (typeof order.totalAmount === 'number' && order.totalAmount > 0) {
+          setTotal(order.totalAmount);
+        }
 
         // If M-Pesa is selected, trigger STK Push
         if (paymentMethod === 'mpesa') {
@@ -282,7 +323,6 @@ export default function CheckoutPage() {
               body: JSON.stringify({
                 checkoutId: orderCheckoutId,
                 phoneNumber: phone,
-                amount: total,
               }),
             });
 
@@ -320,16 +360,16 @@ export default function CheckoutPage() {
 
   if (loading) {
     return (
-      <main className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow flex flex-col items-center justify-center min-h-[400px]">
+      <div className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow flex flex-col items-center justify-center min-h-[400px]">
         <Icon name="sync" className="text-4xl animate-spin text-primary-container" />
         <p className="mt-4 font-bold text-sm tracking-widest text-secondary uppercase">Loading checkout information...</p>
-      </main>
+      </div>
     );
   }
 
   if (userProfile && ['admin', 'merchant'].includes(userProfile.role as string)) {
     return (
-      <main className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow">
+      <div className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow">
         <h1 className="font-headline-md text-3xl md:text-5xl font-black mb-10 uppercase tracking-tighter text-on-surface">
           Checkout
         </h1>
@@ -338,18 +378,18 @@ export default function CheckoutPage() {
           <h3 className="font-headline-md text-xl font-bold uppercase mb-2 text-error">Access Denied</h3>
           <p className="text-sm text-error mb-6 max-w-[300px]">Admins and Merchants cannot purchase items.</p>
           <Link 
-            href={userProfile.role === 'admin' ? "/admin" : "/merchant"} 
+            href="/admin" 
             className="px-6 py-3 bg-error text-white font-bold text-xs uppercase tracking-wider border-2 border-error shadow-sm active:scale-95 transition-transform"
           >
             Return to Dashboard
           </Link>
         </div>
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow">
+    <div className="max-w-[1440px] mx-auto px-6 md:px-16 py-16 flex-grow">
       <h1 className="font-headline-md text-3xl md:text-5xl font-black mb-10 uppercase tracking-tighter text-on-surface">
         Checkout
       </h1>
@@ -536,14 +576,14 @@ export default function CheckoutPage() {
             </div>
           </div>
 
-          {/* Payment Information Card - Safaricom Daraja Sandbox */}
+          {/* Payment Information Card */}
           <div className="border-2 border-on-surface bg-surface p-8">
             <div className="flex items-center justify-between pb-3 border-b-2 border-on-surface mb-6">
               <h3 className="font-headline-md text-xl font-bold uppercase tracking-wider text-on-surface">
                 Payment Information
               </h3>
               <span className="px-2.5 py-1 text-[11px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-700">
-                Daraja Sandbox
+                {isDarajaSandbox ? 'Daraja Sandbox' : 'M-Pesa Express'}
               </span>
             </div>
             
@@ -560,7 +600,7 @@ export default function CheckoutPage() {
                         Lipa Na M-Pesa Online (STK Push)
                       </span>
                       <span className="text-[11px] text-emerald-800 font-semibold">
-                        Safaricom Daraja API • Shortcode 174379
+                        Safaricom M-Pesa Express • Instant &amp; Secure Mobile Payment
                       </span>
                     </div>
                   </div>
@@ -570,7 +610,7 @@ export default function CheckoutPage() {
                 </div>
 
                 <p className="text-xs text-emerald-900 leading-relaxed font-medium pt-1 border-t border-emerald-200">
-                  When you submit the order, an automated STK Push prompt will be sent directly to your Safaricom phone. Enter your M-Pesa PIN on the screen to authorize the sandbox payment.
+                  When you submit the order, an automated STK Push prompt will be sent directly to your Safaricom phone. Enter your M-Pesa PIN on your screen to authorize payment.
                 </p>
               </div>
 
@@ -599,13 +639,17 @@ export default function CheckoutPage() {
                 </div>
               </div>
 
-              {/* Sandbox Notice Box */}
+              {/* Payment Security Notice */}
               <div className="border border-dashed border-emerald-700/60 p-3.5 bg-emerald-50/40 text-[11px] text-emerald-900 flex items-start gap-2.5">
                 <Icon name="verified_user" className="text-emerald-700 text-base shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-bold mb-0.5">Daraja Sandbox Environment Active</p>
+                  <p className="font-bold mb-0.5">
+                    {isDarajaSandbox ? 'Daraja Sandbox Mode Active' : 'Encrypted Safaricom M-Pesa Checkout'}
+                  </p>
                   <p className="opacity-90">
-                    Live Safaricom Sandbox endpoint is active. You will receive real test STK prompts on registered sandbox developer test SIMs.
+                    {isDarajaSandbox
+                      ? 'Test environment is enabled. STK prompts are routed through the Safaricom Daraja sandbox.'
+                      : 'We never see or store your M-Pesa PIN. Authorization happens directly on your SIM toolkit.'}
                   </p>
                 </div>
               </div>
@@ -617,14 +661,16 @@ export default function CheckoutPage() {
         {/* Right Column: Order Summary & Info */}
         <div className="w-full lg:max-w-md space-y-6">
           
-          {/* Daraja Sandbox Mode Alert Banner */}
+          {/* Secure Payment Assurance Banner */}
           <div className="border-2 border-on-surface p-6 bg-emerald-50 text-emerald-950 relative overflow-hidden">
             <div className="flex gap-3 items-start relative z-10">
               <Icon name="verified" className="text-2xl text-emerald-700 shrink-0 mt-0.5" />
               <div>
-                <h4 className="font-bold text-sm uppercase tracking-wider mb-1">Daraja Sandbox Mode</h4>
+                <h4 className="font-bold text-sm uppercase tracking-wider mb-1">
+                  {isDarajaSandbox ? 'Daraja Sandbox Mode' : 'Verified M-Pesa Checkout'}
+                </h4>
                 <p className="text-xs leading-relaxed text-emerald-900/90 font-medium">
-                  Payments are processed via Safaricom Lipa Na M-Pesa Online STK Push in sandbox mode.
+                  Payments are processed securely via Safaricom Lipa Na M-Pesa Online STK Push with instant order verification.
                 </p>
               </div>
             </div>
@@ -658,15 +704,8 @@ export default function CheckoutPage() {
                         </p>
                       </div>
                       <span className="font-bold text-on-surface whitespace-nowrap">
-                        {CURRENCY_CONFIG.symbol} {(() => {
-                          let basePrice = item.Product?.price ? parseFloat(String(item.Product.price)) : 0;
-                          if (item.selectedVariantIndex !== undefined && item.selectedVariantIndex !== null && item.Product?.variants?.[item.selectedVariantIndex]) {
-                            basePrice = parseFloat(String(item.Product.variants[item.selectedVariantIndex].price));
-                          }
-                          const discount = item.Product?.discount || 0;
-                          const finalPrice = discount > 0 ? basePrice * (1 - discount / 100) : basePrice;
-                          return (finalPrice * item.quantity).toFixed(2);
-                        })()}
+                        {CURRENCY_CONFIG.symbol}{' '}
+                        {(getCartItemUnitPrice(item) * item.quantity).toFixed(2)}
                       </span>
                     </div>
                   ))}
@@ -750,6 +789,7 @@ export default function CheckoutPage() {
                 <button
                   type="button"
                   onClick={() => {
+                    stopPolling();
                     setStkModalOpen(false);
                     if (currentCheckoutId) {
                       router.push(`/order-confirmation?id=${currentCheckoutId}`);
@@ -786,7 +826,10 @@ export default function CheckoutPage() {
                 <div className="flex gap-3">
                   <button
                     type="button"
-                    onClick={() => setStkModalOpen(false)}
+                    onClick={() => {
+                      stopPolling();
+                      setStkModalOpen(false);
+                    }}
                     className="flex-1 py-3 border-2 border-on-surface bg-primary-container text-on-primary-container font-extrabold text-xs uppercase tracking-wider active:scale-95 hover:bg-amber-500 transition-all"
                   >
                     Try Again
@@ -794,6 +837,7 @@ export default function CheckoutPage() {
                   <button
                     type="button"
                     onClick={() => {
+                      stopPolling();
                       setStkModalOpen(false);
                       if (currentCheckoutId) {
                         router.push(`/order-confirmation?id=${currentCheckoutId}`);
@@ -809,6 +853,6 @@ export default function CheckoutPage() {
           </div>
         </div>
       )}
-    </main>
+    </div>
   );
 }

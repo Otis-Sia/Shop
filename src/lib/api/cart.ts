@@ -23,8 +23,14 @@ const CART_STORAGE_KEY = 'shop_cart_local';
 // LOCAL STORAGE HELPERS
 const getLocalCart = (): CartItem[] => {
   if (typeof window === 'undefined') return [];
-  const cartJson = localStorage.getItem(CART_STORAGE_KEY);
-  return cartJson ? JSON.parse(cartJson) : [];
+  try {
+    const cartJson = localStorage.getItem(CART_STORAGE_KEY);
+    if (!cartJson) return [];
+    const parsed = JSON.parse(cartJson);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 };
 
 const dispatchCartUpdate = () => {

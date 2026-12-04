@@ -1,19 +1,25 @@
 import { NextResponse } from 'next/server';
 import { getServiceSupabase } from '@/lib/supabase/server';
+import { constantTimeEqual, isSafeReferenceId, readRuntimeEnv } from '@/lib/server/auth';
+import { deductStockForPaidOrders } from '@/lib/server/inventory';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
   try {
-    // Optional secret verification to prevent forged webhook calls
-    const configuredSecret = process.env.DARAJA_CALLBACK_SECRET;
+    // Secret verification to prevent forged webhook calls
+    const configuredSecret = readRuntimeEnv('DARAJA_CALLBACK_SECRET');
     if (configuredSecret) {
       const url = new URL(request.url);
-      const incomingSecret = url.searchParams.get('secret') || request.headers.get('x-callback-secret');
-      if (incomingSecret !== configuredSecret) {
+      const incomingSecret =
+        url.searchParams.get('secret') || request.headers.get('x-callback-secret') || '';
+      if (!incomingSecret || !constantTimeEqual(incomingSecret, configuredSecret)) {
         console.warn('Unauthorized M-Pesa callback attempt detected.');
         return NextResponse.json({ ResultCode: 1, ResultDesc: 'Unauthorized' }, { status: 401 });
       }
+    } else if (process.env.NODE_ENV === 'production') {
+      console.error('DARAJA_CALLBACK_SECRET is not configured in production; rejecting callback.');
+      return NextResponse.json({ ResultCode: 1, ResultDesc: 'Webhook secret not configured' }, { status: 503 });
     }
 
     const body = await request.json();
@@ -31,103 +37,114 @@ export async function POST(request: Request) {
       CallbackMetadata,
     } = stkCallback;
 
+    if (!CheckoutRequestID || !isSafeReferenceId(String(CheckoutRequestID))) {
+      return NextResponse.json({ ResultCode: 1, ResultDesc: 'Invalid CheckoutRequestID' }, { status: 400 });
+    }
+
+    const safeReqId = String(CheckoutRequestID);
     const supabase = getServiceSupabase();
 
     // Parse metadata items if payment was successful (ResultCode === 0)
     let amount: number | null = null;
     let mpesaReceiptNumber: string | null = null;
-    let transactionDate: string | null = null;
     let phoneNumber: string | null = null;
 
-    if (ResultCode === 0 && CallbackMetadata?.Item) {
+    if (ResultCode === 0 && Array.isArray(CallbackMetadata?.Item)) {
       for (const item of CallbackMetadata.Item) {
         if (item.Name === 'Amount') amount = Number(item.Value);
         if (item.Name === 'MpesaReceiptNumber') mpesaReceiptNumber = String(item.Value);
-        if (item.Name === 'TransactionDate') transactionDate = String(item.Value);
         if (item.Name === 'PhoneNumber') phoneNumber = String(item.Value);
       }
     }
+
+    const timestamp = new Date().toISOString();
 
     // 1. Log incoming Daraja notification
     const logId = `mpesa_log_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
     const { error: logErr } = await supabase.from('mpesa_transaction_logs').insert({
       id: logId,
       merchant_request_id: MerchantRequestID,
-      checkout_request_id: CheckoutRequestID,
+      checkout_request_id: safeReqId,
       result_code: ResultCode,
       result_desc: ResultDesc,
       mpesa_receipt_number: mpesaReceiptNumber,
-      amount: amount,
+      amount,
       phone_number: phoneNumber,
       payload: body,
-      created_at: new Date().toISOString(),
+      created_at: timestamp,
     });
 
     if (logErr) {
       console.error('Error logging M-Pesa transaction:', logErr);
     }
 
-    const isSuccess = ResultCode === 0;
-    const paymentStatus = isSuccess ? 'completed' : 'failed';
-    const orderStatus = isSuccess ? 'paid' : 'cancelled';
-    const timestamp = new Date().toISOString();
-
-    // 2. Update Checkout row
-    await supabase
+    // 2. Find matching checkout safely via parameterized .eq() lookups
+    let { data: checkout } = await supabase
       .from('checkouts')
-      .update({
-        payment_status: paymentStatus,
-        status: isSuccess ? 'completed' : 'failed',
-        mpesa_receipt_number: mpesaReceiptNumber,
-        updated_at: timestamp,
-      })
-      .or(`mpesa_request_id.eq.${CheckoutRequestID},payment_reference.eq.${CheckoutRequestID}`);
+      .select('id, total_amount, payment_status')
+      .eq('mpesa_request_id', safeReqId)
+      .maybeSingle();
 
-    // 3. Update Orders rows and deduct stock if successful
-    const { data: updatedOrders, error: orderUpErr } = await supabase
-      .from('orders')
-      .update({
-        payment_status: paymentStatus,
-        status: orderStatus,
-        mpesa_receipt_number: mpesaReceiptNumber,
-        updated_at: timestamp,
-      })
-      .or(`mpesa_request_id.eq.${CheckoutRequestID},payment_reference.eq.${CheckoutRequestID}`)
-      .select('items');
-
-    if (orderUpErr) {
-      console.error('Error updating order records on M-Pesa callback:', orderUpErr);
+    if (!checkout) {
+      const { data: byRef } = await supabase
+        .from('checkouts')
+        .select('id, total_amount, payment_status')
+        .eq('payment_reference', safeReqId)
+        .maybeSingle();
+      checkout = byRef;
     }
 
-    // Deduct stock upon confirmed payment
-    if (isSuccess && updatedOrders && updatedOrders.length > 0) {
-      for (const ord of updatedOrders) {
-        try {
-          const orderItems = typeof ord.items === 'string' ? JSON.parse(ord.items) : (ord.items || []);
-          for (const item of orderItems) {
-            if (item.productId && item.quantity) {
-              const { data: prod } = await supabase
-                .from('products')
-                .select('id, stock, track_inventory')
-                .eq('id', item.productId.toString())
-                .maybeSingle();
+    const isDarajaSuccess = Number(ResultCode) === 0;
+    // Allow 1 KES tolerance since Daraja STK Push rounds amounts to nearest integer KES
+    const expectedAmount = checkout ? Math.max(1, Math.round(Number(checkout.total_amount || 0))) : 0;
+    const amountSufficient =
+      !checkout ||
+      (amount !== null && Number.isFinite(amount) && amount + 1 >= expectedAmount);
 
-              if (prod && prod.track_inventory && prod.stock !== null && prod.stock !== undefined) {
-                const newStock = Math.max(0, Number(prod.stock) - Number(item.quantity));
-                await supabase
-                  .from('products')
-                  .update({ stock: newStock, updated_at: timestamp })
-                  .eq('id', prod.id);
-              }
-            }
-          }
-        } catch (stockErr) {
-          console.error('Failed to deduct stock for order:', stockErr);
-        }
+    const isSuccess = isDarajaSuccess && amountSufficient;
+    if (isDarajaSuccess && !amountSufficient) {
+      console.error(
+        `M-Pesa amount mismatch for ${safeReqId}: paid=${amount}, expected=${expectedAmount}`
+      );
+    }
+
+    const paymentStatus = isSuccess ? 'completed' : 'failed';
+    const orderStatus = isSuccess ? 'paid' : 'cancelled';
+
+    // 3. Idempotent update of checkout & orders (never overwrite an already-completed payment)
+    if (checkout) {
+      await supabase
+        .from('checkouts')
+        .update({
+          payment_status: paymentStatus,
+          status: isSuccess ? 'completed' : 'failed',
+          mpesa_receipt_number: mpesaReceiptNumber,
+          updated_at: timestamp,
+        })
+        .eq('id', checkout.id)
+        .neq('payment_status', 'completed');
+
+      const { data: updatedOrders, error: orderUpErr } = await supabase
+        .from('orders')
+        .update({
+          payment_status: paymentStatus,
+          status: orderStatus,
+          mpesa_receipt_number: mpesaReceiptNumber,
+          updated_at: timestamp,
+        })
+        .eq('checkout_id', checkout.id)
+        .neq('payment_status', 'completed')
+        .select('items, user_id');
+
+      if (orderUpErr) {
+        console.error('Error updating order records on M-Pesa callback:', orderUpErr);
+      }
+
+      if (isSuccess && updatedOrders && updatedOrders.length > 0) {
+        await deductStockForPaidOrders(updatedOrders, timestamp);
       }
     }
 
-    // Safaricom Daraja expects standard acknowledgment
     return NextResponse.json({
       ResultCode: 0,
       ResultDesc: 'Callback processed successfully',
@@ -140,4 +157,3 @@ export async function POST(request: Request) {
     );
   }
 }
-

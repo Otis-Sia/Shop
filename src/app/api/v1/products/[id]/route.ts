@@ -1,10 +1,24 @@
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
-import { createProductSchema, updateProductSchema } from "@/lib/products/validator";
+import { updateProductSchema } from "@/lib/products/validator";
 import { ProductService, SupabaseProductRepository, DuplicateSkuError, SlugCollisionError } from "@/lib/products/service";
-// import { verifyIdToken } from "@/lib/firebase-auth-edge";
+import { requireRole, verifyRequestAuth } from "@/lib/server/auth";
+import { getServiceSupabase } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
+
+function sanitizePublicV1Product(product: any) {
+  const pricing = product.pricing ? { ...product.pricing } : undefined;
+  if (pricing) delete pricing.costPrice;
+  const variants = Array.isArray(product.variants)
+    ? product.variants.map((v: any) => {
+        const { costPrice: _cp, ...rest } = v;
+        return rest;
+      })
+    : [];
+  const { supplierName: _sup, ...rest } = product;
+  return { ...rest, pricing, variants };
+}
 
 export async function GET(
   request: Request,
@@ -14,13 +28,28 @@ export async function GET(
     const { id } = await params;
     const repo = new SupabaseProductRepository();
     const service = new ProductService(repo);
-    
+
     const product = await service.getProduct(id);
     if (!product) {
       return NextResponse.json({ success: false, error: "Not found" }, { status: 404 });
     }
 
-    return NextResponse.json({ success: true, data: product });
+    let isPrivileged = false;
+    const auth = await verifyRequestAuth(request);
+    if (auth) {
+      const supabase = getServiceSupabase();
+      const { data: profile } = await supabase
+        .from("users")
+        .select("role")
+        .eq("uid", auth.uid)
+        .maybeSingle();
+      isPrivileged = profile?.role === "admin" || product.merchantId === auth.uid;
+    }
+
+    return NextResponse.json({
+      success: true,
+      data: isPrivileged ? product : sanitizePublicV1Product(product),
+    });
   } catch (err) {
     console.error("Error fetching product:", err);
     return NextResponse.json({ success: false, error: "InternalServerError" }, { status: 500 });
@@ -32,15 +61,33 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const roleCheck = await requireRole(request, ["admin", "merchant"]);
+    if (roleCheck.error) return roleCheck.error;
+
+    const { uid, isAdmin } = roleCheck.auth;
     const { id } = await params;
-    
-    // Validate auth and match merchantId logic...
-    // const authHeader = request.headers.get("Authorization");
-    // const token = authHeader?.split("Bearer ")[1];
-    // if (!token) return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    // const user = await verifyIdToken(token);
-    
+
+    const repo = new SupabaseProductRepository();
+    const service = new ProductService(repo);
+    const existing = await service.getProduct(id);
+
+    if (!existing) {
+      return NextResponse.json({ success: false, error: "Product not found" }, { status: 404 });
+    }
+
+    if (!isAdmin && existing.merchantId !== uid) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: You do not own this product" },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json();
+    // Prevent non-admins from reassigning product ownership
+    if (!isAdmin) {
+      delete body.merchantId;
+    }
+
     if (body.productType && (body.productType !== "service" || !body.service || Object.keys(body.service).length === 0 || !body.service.durationMinutes)) {
       delete body.service;
     }
@@ -88,10 +135,6 @@ export async function PUT(
     }
 
     const parsed = updateProductSchema.parse(body);
-
-    const repo = new SupabaseProductRepository();
-    const service = new ProductService(repo);
-
     const updated = await service.updateProduct(id, parsed);
 
     return NextResponse.json({ success: true, data: updated });
@@ -120,13 +163,27 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const roleCheck = await requireRole(request, ["admin", "merchant"]);
+    if (roleCheck.error) return roleCheck.error;
+
+    const { uid, isAdmin } = roleCheck.auth;
     const { id } = await params;
-    
-    // Auth validation...
-    
+
     const repo = new SupabaseProductRepository();
     const service = new ProductService(repo);
-    
+    const existing = await service.getProduct(id);
+
+    if (!existing) {
+      return NextResponse.json({ success: false, error: "Product not found" }, { status: 404 });
+    }
+
+    if (!isAdmin && existing.merchantId !== uid) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: You do not own this product" },
+        { status: 403 }
+      );
+    }
+
     await service.deleteProduct(id);
 
     return NextResponse.json({ success: true });

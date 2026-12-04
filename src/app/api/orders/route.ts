@@ -111,10 +111,15 @@ export async function GET(request: Request) {
     }
 
     // Enrich order items
+    const canSeeSupplier = (filter === 'merchant' || filter === 'all') && (isMerchant || isAdmin);
     const formattedOrders = rawOrders.map(order => {
       const enrichedItems = (order.items || []).map((item: any) => {
         const prod = item?.productId ? productMap[item.productId.toString()] : null;
-        if (!prod) return item;
+        if (!prod) {
+          if (canSeeSupplier) return item;
+          const { supplierName: _sup, ...rest } = item || {};
+          return rest;
+        }
 
         let matchingVariant: any = null;
         if (prod.product_variants && prod.product_variants.length > 0) {
@@ -134,12 +139,17 @@ export async function GET(request: Request) {
         const resolvedSku = item.sku || matchingVariant?.sku || prod.sku || null;
         const resolvedSupplier = item.supplierName || prod.supplier_name || null;
 
-        return {
+        const enriched: Record<string, any> = {
           ...item,
           imageUrl: resolvedImage,
           sku: resolvedSku,
-          supplierName: resolvedSupplier
         };
+        if (canSeeSupplier) {
+          enriched.supplierName = resolvedSupplier;
+        } else {
+          delete enriched.supplierName;
+        }
+        return enriched;
       });
 
       return {
@@ -174,8 +184,12 @@ export async function PUT(request: Request) {
     const body = await request.json();
     const { orderId, status } = body;
 
-    if (!orderId || !status) {
-      return NextResponse.json({ error: 'Order ID and status are required' }, { status: 400 });
+    const ALLOWED_ORDER_STATUSES = ['pending', 'paid', 'processing', 'shipped', 'delivered', 'cancelled'] as const;
+    if (!orderId || !status || !ALLOWED_ORDER_STATUSES.includes(status)) {
+      return NextResponse.json(
+        { error: 'Valid Order ID and status (pending, paid, processing, shipped, delivered, cancelled) are required' },
+        { status: 400 }
+      );
     }
 
     const supabase = getServiceSupabase();
@@ -191,7 +205,7 @@ export async function PUT(request: Request) {
     // Verify merchant owns this order or is admin
     const { data: order } = await supabase
       .from('orders')
-      .select('merchant_id')
+      .select('merchant_id, payment_status')
       .eq('id', orderId)
       .maybeSingle();
 
@@ -201,6 +215,10 @@ export async function PUT(request: Request) {
 
     if (order.merchant_id !== uid && !isAdmin) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    if (status === 'paid' && !isAdmin && order.payment_status !== 'completed') {
+      return NextResponse.json({ error: 'Forbidden: Only admins or payment webhooks may mark unpaid orders as paid' }, { status: 403 });
     }
 
     const { error: updateError } = await supabase

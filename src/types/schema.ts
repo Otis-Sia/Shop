@@ -105,7 +105,7 @@ export interface Product {
 }
 
 // Order Status Types
-export type OrderStatus = "pending" | "paid" | "shipped" | "delivered" | "cancelled";
+export type OrderStatus = "pending" | "paid" | "processing" | "shipped" | "delivered" | "cancelled";
 
 // Shipping Address for Orders
 export interface ShippingAddress {
@@ -136,6 +136,7 @@ export interface OrderItem {
   quantity: number;
   selectedColor?: string;
   selectedSize?: string;
+  selectedVariantIndex?: number | null;
   variantName?: string | null;
   color?: string | null;
   size?: string | null;
@@ -207,7 +208,7 @@ export interface Draft {
   adminId: string;
   editForm: any;
   isAdding: boolean;
-  editingId: number | null;
+  editingId: string | number | null;
   isQuickAdd: boolean;
   updatedAt: TimestampType;
 }

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { syncProducts, deleteProducts, syncProductSets } from "@/lib/api/meta";
 import { getServiceSupabase } from "@/lib/supabase/server";
-import { verifyIdToken } from "@/lib/firebase-auth-edge";
+import { requireRole } from "@/lib/server/auth";
 import { Product } from "@/types/schema";
 
 export const dynamic = "force-dynamic";
@@ -42,19 +42,9 @@ function mapDbProductToProduct(row: any): Product {
 
 export async function POST(request: Request) {
   try {
-    // 1. Verify Authentication
-    const authHeader = request.headers.get("Authorization");
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-    const token = authHeader.split("Bearer ")[1];
-    
-    try {
-      await verifyIdToken(token);
-    } catch (authError) {
-      console.error("Invalid token:", authError);
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    // 1. Verify Admin or Merchant Authorization
+    const roleCheck = await requireRole(request, ["admin", "merchant"]);
+    if (roleCheck.error) return roleCheck.error;
 
     const body = await request.json().catch(() => ({}));
     const { productId, productData } = body;
@@ -141,13 +131,8 @@ export async function POST(request: Request) {
 
 export async function DELETE(request: Request) {
   try {
-    const authHeader = request.headers.get("Authorization");
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-    
-    const token = authHeader.split("Bearer ")[1];
-    await verifyIdToken(token);
+    const roleCheck = await requireRole(request, ["admin", "merchant"]);
+    if (roleCheck.error) return roleCheck.error;
 
     const body = await request.json();
     const { productIds } = body;

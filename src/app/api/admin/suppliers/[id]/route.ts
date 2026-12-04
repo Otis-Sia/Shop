@@ -35,18 +35,27 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
 
     const body = await request.json();
     const { name, whatsapp_number, location, contact_person, payment_info } = body;
+    const trimmedName = typeof name === 'string' ? name.trim() : '';
+
+    if (!trimmedName) {
+      return NextResponse.json({ error: 'Supplier name is required' }, { status: 400 });
+    }
 
     // Check if supplier exists to get old name
     const { data: oldSupplier } = await supabase
       .from('suppliers')
       .select('name')
       .eq('id', id)
-      .single();
+      .maybeSingle();
+
+    if (!oldSupplier) {
+      return NextResponse.json({ error: 'Supplier not found' }, { status: 404 });
+    }
 
     const { data: updated, error } = await supabase
         .from('suppliers')
         .update({
-            name,
+            name: trimmedName,
             whatsapp_number: whatsapp_number || '',
             location: location || '',
             contact_person: contact_person || '',
@@ -62,10 +71,10 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
     }
 
     // If name changed, update products that had the old name
-    if (oldSupplier && name && oldSupplier.name !== name) {
+    if (oldSupplier.name !== trimmedName) {
         await supabase
             .from('products')
-            .update({ supplier_name: name })
+            .update({ supplier_name: trimmedName })
             .eq('supplier_name', oldSupplier.name);
     }
 

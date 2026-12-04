@@ -16,7 +16,7 @@ import {
   Plus, 
   Settings, 
   Store,
-  Eye
+  Check
 } from "lucide-react";
 import { CURRENCY_CONFIG } from "@/lib/utils/currency";
 import { formatDate } from "@/lib/utils/date";
@@ -324,7 +324,7 @@ export default function MerchantDashboard() {
             {lowStockProducts.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-3">
                 <div className="w-12 h-12 rounded-full bg-green-100 dark:bg-green-950 flex items-center justify-center border-2 border-green-500">
-                  <span className="text-green-600 dark:text-green-400 font-black text-xl">✓</span>
+                  <Check size={20} className="text-green-600 dark:text-green-400 stroke-[3]" />
                 </div>
                 <div>
                   <h4 className="font-bold text-xs uppercase tracking-wider text-on-surface">Inventory Healthy</h4>
@@ -345,7 +345,9 @@ export default function MerchantDashboard() {
                         className="w-full h-full object-cover" 
                       />
                     ) : (
-                      <div className="w-full h-full flex items-center justify-center bg-on-surface/10 font-bold text-xs">IMG</div>
+                      <div className="w-full h-full flex items-center justify-center bg-on-surface/10 text-on-surface/60">
+                        <Package size={16} />
+                      </div>
                     )}
                   </div>
                   <div className="flex-1 min-w-0">

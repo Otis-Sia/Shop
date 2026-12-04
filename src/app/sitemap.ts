@@ -1,11 +1,13 @@
 import { MetadataRoute } from 'next';
-import { getProducts } from '@/lib/api/products';
+import { getServerProducts } from '@/lib/server/products';
+
+export const dynamic = 'force-dynamic';
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://juj4.cepine.com';
-  
-  // Define core static routes
-  const staticRoutes = [
+  const baseUrl = (process.env.NEXT_PUBLIC_SITE_URL || 'https://juj4.cepine.com').replace(/\/+$/, '');
+  const nowIso = new Date().toISOString();
+
+  const staticRoutes: MetadataRoute.Sitemap = [
     '',
     '/products',
     '/contact',
@@ -15,29 +17,34 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     '/returns',
   ].map((route) => ({
     url: `${baseUrl}${route}`,
-    lastModified: new Date().toISOString(),
+    lastModified: nowIso,
     changeFrequency: 'daily' as const,
     priority: route === '' ? 1 : 0.8,
   }));
 
   try {
-    // Fetch all products to generate dynamic routes
-    const products = await getProducts();
-    
-    const productRoutes = products.map((product) => {
-      let lastModified = new Date().toISOString();
-      
-      // Attempt to parse createdAt if it exists
-      if (product.createdAt) {
-        if (typeof product.createdAt === 'string' || typeof product.createdAt === 'number') {
-          lastModified = new Date(product.createdAt).toISOString();
-        } else if (product.createdAt.toDate) {
-          lastModified = product.createdAt.toDate().toISOString();
+    const products = await getServerProducts();
+
+    const productRoutes: MetadataRoute.Sitemap = products.map((product) => {
+      let lastModified = nowIso;
+      const rawDate = product.updatedAt || product.createdAt;
+
+      if (rawDate) {
+        try {
+          const parsed =
+            typeof rawDate === 'object' && 'toDate' in (rawDate as any)
+              ? (rawDate as any).toDate()
+              : new Date(rawDate as string | number);
+          if (!Number.isNaN(parsed.getTime())) {
+            lastModified = parsed.toISOString();
+          }
+        } catch {
+          lastModified = nowIso;
         }
       }
 
       return {
-        url: `${baseUrl}/products/${product.id}`,
+        url: `${baseUrl}/products/${encodeURIComponent(String(product.id))}`,
         lastModified,
         changeFrequency: 'weekly' as const,
         priority: 0.6,
@@ -45,8 +52,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     });
 
     return [...staticRoutes, ...productRoutes];
-  } catch (error) {
-    // If fetching fails, gracefully fallback to static routes
+  } catch {
     return staticRoutes;
   }
 }

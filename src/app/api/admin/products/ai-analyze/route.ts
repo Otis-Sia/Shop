@@ -1,19 +1,25 @@
 import { NextResponse } from 'next/server';
 import { GoogleGenAI } from '@google/genai';
 import { getServiceSupabase } from '@/lib/supabase/server';
+import { requireRole, isSafeExternalImageUrl } from '@/lib/server/auth';
 
 export const dynamic = 'force-dynamic';
 
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
 export async function POST(req: Request) {
   try {
+    const roleCheck = await requireRole(req, ['admin', 'merchant']);
+    if (roleCheck.error) return roleCheck.error;
+
     const { name, images = [] } = await req.json();
 
     if (!name && (!images || images.length === 0)) {
       return NextResponse.json({ error: 'Please provide either a product name or at least one image.' }, { status: 400 });
     }
 
-    if (!process.env.GEMINI_API_KEY) {
-      return NextResponse.json({ error: 'GEMINI_API_KEY is not configured.' }, { status: 500 });
+    if (!process.env.GEMINI_API_KEY && !process.env.GROQ_API_KEY && !process.env.DEEPSEEK_API_KEY) {
+      return NextResponse.json({ error: 'No AI provider API key is configured.' }, { status: 500 });
     }
 
     const supabase = getServiceSupabase();
@@ -28,7 +34,7 @@ export async function POST(req: Request) {
       }))
     })) : [];
 
-    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+    const ai = process.env.GEMINI_API_KEY ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }) : null;
 
     const prompt = `
 You are an expert e-commerce copywriter and SEO specialist. 
@@ -66,20 +72,22 @@ Do not include any markdown code block wrapping like \`\`\`json around the outpu
 `;
 
 
-    // Process up to 3 images for AI vision
+    // Process up to 3 images for AI vision (with SSRF protection and size cap)
     const imageParts = await Promise.all(
-      (images || []).slice(0, 3).map(async (url: string) => {
+      (Array.isArray(images) ? images : []).slice(0, 3).map(async (url: string) => {
         try {
+          if (!isSafeExternalImageUrl(url)) {
+            return null;
+          }
           const imgRes = await fetch(url);
           if (!imgRes.ok) return null;
+          const mimeType = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+          if (!mimeType.startsWith('image/')) return null;
+          const contentLength = Number(imgRes.headers.get('content-length') || 0);
+          if (contentLength > MAX_IMAGE_BYTES) return null;
           const arrayBuffer = await imgRes.arrayBuffer();
-          const bytes = new Uint8Array(arrayBuffer);
-          let binary = '';
-          for (let i = 0; i < bytes.byteLength; i++) {
-            binary += String.fromCharCode(bytes[i]);
-          }
-          const base64Data = btoa(binary);
-          const mimeType = imgRes.headers.get('content-type') || 'image/jpeg';
+          if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > MAX_IMAGE_BYTES) return null;
+          const base64Data = Buffer.from(arrayBuffer).toString('base64');
           return {
             inlineData: {
               data: base64Data,
@@ -109,6 +117,7 @@ Do not include any markdown code block wrapping like \`\`\`json around the outpu
     
     // 1. Try gemini-3.6-flash first
     try {
+      if (!ai) throw new Error('GEMINI_API_KEY is not configured.');
       const response = await ai.models.generateContent({
         model: 'gemini-3.6-flash',
         contents: requestContents as any,
@@ -121,6 +130,7 @@ Do not include any markdown code block wrapping like \`\`\`json around the outpu
       
       try {
         // 2. Fallback to gemini-3.7-flash
+        if (!ai) throw new Error('GEMINI_API_KEY is not configured.');
         const response2 = await ai.models.generateContent({
           model: 'gemini-3.7-flash',
           contents: requestContents as any,

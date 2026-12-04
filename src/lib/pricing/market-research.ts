@@ -76,7 +76,14 @@ export async function researchKenyanMarketPrice(
 
   for (const item of organicResults) {
     const textToScan = `${item.title || ''} ${item.snippet || ''}`;
-    const domain = (item.link ? new URL(item.link).hostname : '').replace(/^www\./, '');
+    let domain = '';
+    if (item.link) {
+      try {
+        domain = new URL(item.link).hostname.replace(/^www\./, '');
+      } catch {
+        domain = '';
+      }
+    }
     let sourceName = 'Kenyan Market';
     if (domain.includes('jumia')) sourceName = 'Jumia Kenya';
     else if (domain.includes('kilimall')) sourceName = 'Kilimall';
@@ -130,7 +137,7 @@ export async function researchKenyanMarketPrice(
 
   // Pricing Strategy: Lowest Price Match
   let recommendedPrice = lowestPrice > 0 ? lowestPrice : (costPrice ? Math.round(costPrice * 1.3) : 0);
-  let recommendedCompareAtPrice = averagePrice > recommendedPrice ? averagePrice : (highestPrice > recommendedPrice ? highestPrice : Math.round(recommendedPrice * 1.25));
+  const recommendedCompareAtPrice = averagePrice > recommendedPrice ? averagePrice : (highestPrice > recommendedPrice ? highestPrice : Math.round(recommendedPrice * 1.25));
 
   let costFloorApplied = false;
   let costFloorWarning: string | undefined = undefined;

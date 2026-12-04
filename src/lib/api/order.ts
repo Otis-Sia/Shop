@@ -1,4 +1,3 @@
-import { clearCart } from './cart';
 import { auth } from '@/lib/firebase';
 import { Order } from '@/types/schema';
 
@@ -28,7 +27,7 @@ export const createOrder = async (
         shippingAddress: orderData.shippingAddress,
         shippingInformation: orderData.shippingInformation,
         totalAmount: orderData.totalAmount,
-        paymentMethod: orderData.paymentMethod || 'pesapal'
+        paymentMethod: orderData.paymentMethod || 'mpesa'
       }),
     });
 
@@ -42,6 +41,9 @@ export const createOrder = async (
       const order = data.createdOrders[0] as CreateOrderResult;
       order.redirectUrl = data.redirectUrl || null;
       order.checkoutId = data.checkoutId;
+      if (data.totalAmount !== undefined) {
+        order.totalAmount = Number(data.totalAmount);
+      }
       return order;
     }
 

@@ -7,12 +7,14 @@ export default function NewsletterForm() {
   const [email, setEmail] = useState('');
   const [subscribed, setSubscribed] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
 
   const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email) return;
 
     setLoading(true);
+    setError('');
     try {
       const res = await fetch('/api/subscribers', {
         method: 'POST',
@@ -23,9 +25,13 @@ export default function NewsletterForm() {
         setSubscribed(true);
         setEmail('');
         setTimeout(() => setSubscribed(false), 4000);
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error || 'Could not subscribe. Please check your email and try again.');
       }
     } catch (err) {
       console.error('Failed to subscribe:', err);
+      setError('Network error. Please try again later.');
     } finally {
       setLoading(false);
     }
@@ -51,6 +57,12 @@ export default function NewsletterForm() {
           {loading ? 'Subscribing...' : subscribed ? 'Subscribed' : 'Subscribe'}
         </button>
       </form>
+
+      {error && (
+        <p className="mt-4 text-xs font-bold text-error uppercase tracking-widest">
+          {error}
+        </p>
+      )}
 
       {subscribed && (
         <p className="mt-4 text-xs font-bold text-green-700 uppercase tracking-widest animate-pulse">

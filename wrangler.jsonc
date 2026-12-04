@@ -18,6 +18,7 @@
     }
   ],
   "vars": {
+    "NEXT_PUBLIC_APP_URL": "https://juj4.cepine.com",
     "NEXT_PUBLIC_FIREBASE_API_KEY": "AIzaSyBPtO7pm6I-WSEJh756RXb5B8RYBQr8Uyg",
     "NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN": "juj4-b881b.firebaseapp.com",
     "NEXT_PUBLIC_FIREBASE_PROJECT_ID": "juj4-b881b",

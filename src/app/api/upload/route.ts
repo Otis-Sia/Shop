@@ -6,7 +6,7 @@ import {
   uploadBufferToStorage,
   getPublicFileUrl,
 } from '@/lib/s3';
-import { verifyIdToken } from '@/lib/firebase-auth-edge';
+import { requireRole } from '@/lib/server/auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,18 +21,8 @@ function isSafeStorageKey(key: string): boolean {
 
 export async function POST(request: Request) {
   try {
-    const authHeader = request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const token = authHeader.split('Bearer ')[1];
-    try {
-      await verifyIdToken(token);
-    } catch (authError) {
-      console.error('Token verification failed:', authError);
-      return NextResponse.json({ error: 'Unauthorized - Invalid Token' }, { status: 401 });
-    }
+    const roleCheck = await requireRole(request, ['admin', 'merchant']);
+    if (roleCheck.error) return roleCheck.error;
 
     const { fileName, fileType } = await request.json();
 
@@ -130,18 +120,8 @@ export async function PUT(request: Request) {
 
 export async function DELETE(request: Request) {
   try {
-    const authHeader = request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    const token = authHeader.split('Bearer ')[1];
-
-    try {
-      await verifyIdToken(token);
-    } catch (authError) {
-      console.error('Invalid token:', authError);
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const roleCheck = await requireRole(request, ['admin', 'merchant']);
+    if (roleCheck.error) return roleCheck.error;
 
     const { fileUrls } = await request.json();
     if (!fileUrls || !Array.isArray(fileUrls)) {

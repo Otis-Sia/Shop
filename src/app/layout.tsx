@@ -75,12 +75,12 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body className={`${inter.variable} ${montserrat.variable} ${inter.className}`} suppressHydrationWarning>
+      <body className={`${inter.variable} ${montserrat.variable} ${inter.className} min-h-screen flex flex-col`} suppressHydrationWarning>
         <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
           <AuthProvider>
             <ToastProvider>
               <Header />
-              <main>{children}</main>
+              <main className="flex-1 flex flex-col">{children}</main>
               <Footer />
             </ToastProvider>
           </AuthProvider>
